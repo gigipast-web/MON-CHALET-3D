@@ -62,6 +62,10 @@ function mapAuthErrorToFrench(error: unknown): string {
   if (code === 'auth/network-request-failed') {
     return 'Erreur réseau lors de la connexion. Vérifiez votre connexion internet.';
   }
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    return `Domaine non autorisé (${host}). Ajoutez ce domaine dans Firebase Console > Authentication > Paramètres > Domaines autorisés.`;
+  }
   return error instanceof Error
     ? error.message
     : 'Impossible de finaliser la connexion Google pour le moment.';
