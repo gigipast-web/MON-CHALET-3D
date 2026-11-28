@@ -7,14 +7,24 @@ import {
   ChevronDown,
   ChevronUp,
   Eye,
+  Grid,
   Layers,
   Moon,
   RotateCcw,
   Sun,
   Sunrise,
 } from 'lucide-react';
-import { ROOF_MATERIALS, WOOD_COLORS } from '../data/chaletData';
-import { ChaletConfig } from '../types/chalet';
+import {
+  ARCHITECTURAL_STYLES,
+  ROOF_MATERIALS,
+  WOOD_COLORS,
+  getEffectiveArchitecturalStyle,
+  getEffectiveOpenings,
+  getEffectiveRoofOverhangM,
+  getEffectiveRoofPitchDeg,
+  getEffectiveStiltHeightM,
+} from '../data/chaletData';
+import { ChaletConfig, ChaletOpening, FacadeSide } from '../types/chalet';
 
 interface ChaletViewport3DProps {
   config: ChaletConfig;
@@ -24,7 +34,6 @@ interface ChaletViewport3DProps {
 type CameraPreset = 'exterior' | 'front' | 'aerial' | 'terrace' | 'interior';
 type TimeOfDay = 'morning' | 'day' | 'dusk';
 
-// Pre-allocated math helpers outside render loop (zero GC)
 const _camTargetPos = new THREE.Vector3();
 const _camTargetLook = new THREE.Vector3();
 
@@ -46,7 +55,6 @@ function createWoodPlankTexture(
 
   for (let i = 0; i < plankCount; i++) {
     const offset = i * step;
-    // Slight per-plank tonal variation
     ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.045)';
     if (vertical) {
       ctx.fillRect(offset, 0, step, 512);
@@ -54,7 +62,6 @@ function createWoodPlankTexture(
       ctx.fillRect(0, offset, 512, step);
     }
 
-    // Fine wood grain lines
     ctx.strokeStyle = grainHex;
     ctx.globalAlpha = 0.24;
     ctx.lineWidth = 1.2;
@@ -72,7 +79,6 @@ function createWoodPlankTexture(
     }
     ctx.globalAlpha = 1;
 
-    // Plank seam shadow
     ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
     if (vertical) {
       ctx.fillRect(offset, 0, 2, 512);
@@ -102,7 +108,6 @@ function createRoofTexture(
   ctx.fillRect(0, 0, 512, 512);
 
   if (materialType === 'zinc') {
-    // Standing seam ribs
     const ribs = 10;
     const step = 512 / ribs;
     for (let i = 0; i < ribs; i++) {
@@ -128,8 +133,23 @@ function createRoofTexture(
         ctx.strokeRect(x, y, cw, rh);
       }
     }
+  } else if (materialType === 'thatch') {
+    const rows = 26;
+    const rh = 512 / rows;
+    for (let r = 0; r < rows; r++) {
+      const y = r * rh;
+      ctx.fillStyle = r % 2 === 0 ? 'rgba(255,240,190,0.14)' : 'rgba(60,40,12,0.16)';
+      ctx.fillRect(0, y, 512, rh);
+      ctx.strokeStyle = 'rgba(72,48,16,0.35)';
+      ctx.lineWidth = 1.4;
+      for (let x = 0; x < 512; x += 7) {
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + (r % 2 === 0 ? 2 : -2), y + rh);
+        ctx.stroke();
+      }
+    }
   } else {
-    // Wood shingles
     const rows = 14;
     const cols = 8;
     const rh = 512 / rows;
@@ -193,9 +213,9 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
   const [preset, setPreset] = useState<CameraPreset>('exterior');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('day');
   const [roofCutaway, setRoofCutaway] = useState(false);
+  const [structureMode, setStructureMode] = useState(false);
   const [webglError, setWebglError] = useState(false);
 
-  // Refs to share state with stable Three.js lifecycle
   const sceneCtxRef = useRef<{
     renderer: THREE.WebGLRenderer;
     scene: THREE.Scene;
@@ -214,13 +234,14 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
     roofCurrentY: number;
     setPresetTarget: (p: CameraPreset) => void;
     applyAtmosphere: (t: TimeOfDay) => void;
-    rebuildChalet: (cfg: ChaletConfig) => void;
+    rebuildChalet: (cfg: ChaletConfig, showFrameOnly: boolean) => void;
   } | null>(null);
 
   const configRef = useRef(config);
   configRef.current = config;
+  const structureModeRef = useRef(structureMode);
+  structureModeRef.current = structureMode;
 
-  // Keyboard shortcut H to toggle Cinema / Zen mode
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -234,7 +255,6 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Initialize Three.js once
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
@@ -293,7 +313,6 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
     scene.background = new THREE.Color(0xdbe4ea);
     scene.fog = new THREE.FogExp2(0xdbe4ea, 0.014);
 
-    // Mandatory studio PBR environment map
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     pmremGenerator.dispose();
@@ -305,11 +324,10 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
     controls.maxPolarAngle = Math.PI / 2 - 0.04;
-    controls.minDistance = 4.5;
+    controls.minDistance = 4.2;
     controls.maxDistance = 42;
     controls.target.set(0, 1.4, 0);
 
-    // Lighting rig
     const hemiLight = new THREE.HemisphereLight(0xcfe4f5, 0x5c5346, 0.72);
     scene.add(hemiLight);
 
@@ -336,7 +354,6 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
     interiorLight.position.set(0, 2.1, 0);
     scene.add(interiorLight);
 
-    // Outdoor terrain & alpine environment (no void box)
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     const terrainTex = createTerrainTexture();
     terrainTex.anisotropy = maxAniso;
@@ -352,7 +369,6 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
     ground.receiveShadow = true;
     scene.add(ground);
 
-    // Gravel driveway pad around chalet
     const gravelGeo = new THREE.PlaneGeometry(24, 20);
     gravelGeo.rotateX(-Math.PI / 2);
     const gravelMat = new THREE.MeshStandardMaterial({
@@ -368,7 +384,6 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
     gravelPad.receiveShadow = true;
     scene.add(gravelPad);
 
-    // Alpine pine trees ring via InstancedMesh (3-part composite silhouette: trunk + 2 foliage cones)
     const treeCount = 46;
     const trunkGeo = new THREE.CylinderGeometry(0.14, 0.22, 1.8, 7);
     trunkGeo.translate(0, 0.9, 0);
@@ -417,7 +432,6 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
     coneTopInstances.castShadow = !isSoftwareGl;
     scene.add(trunkInstances, coneLowInstances, coneTopInstances);
 
-    // Distant mountain peaks silhouette ring
     const peakGroup = new THREE.Group();
     const peakMat = new THREE.MeshStandardMaterial({
       color: 0x8d9aa6,
@@ -440,23 +454,17 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
       peakGroup.add(peak);
 
       const cap = new THREE.Mesh(new THREE.ConeGeometry(r * 0.42, h * 0.42, 5), snowMat);
-      cap.position.set(
-        Math.cos(a) * dist,
-        h - (h * 0.42) / 2 - 1.48,
-        Math.sin(a) * dist
-      );
+      cap.position.set(Math.cos(a) * dist, h - (h * 0.42) / 2 - 1.48, Math.sin(a) * dist);
       cap.rotation.y = i * 0.7;
       peakGroup.add(cap);
     }
     scene.add(peakGroup);
 
-    // Chalet root groups
     const chaletGroup = new THREE.Group();
     const roofGroup = new THREE.Group();
     scene.add(chaletGroup);
     scene.add(roofGroup);
 
-    // Track disposable resources for rebuilds
     let dynamicTextures: THREE.Texture[] = [];
     let dynamicMaterials: THREE.Material[] = [];
     let dynamicGeometries: THREE.BufferGeometry[] = [];
@@ -490,7 +498,6 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
       return t;
     };
 
-    // On-demand render scheduler (skill compliant)
     let frameId = 0;
     let renderBusy = false;
     let renderDirty = false;
@@ -586,21 +593,31 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
       }
     });
 
-    const rebuildChalet = (cfg: ChaletConfig) => {
+    const rebuildChalet = (cfg: ChaletConfig, showFrameOnly: boolean) => {
       clearGroup(chaletGroup);
       clearGroup(roofGroup);
       disposeDynamic();
 
-      const W = Math.max(4.5, Math.min(16, cfg.widthM));
+      const W = Math.max(4.0, Math.min(16, cfg.widthM));
       const D = Math.max(3.5, Math.min(12, cfg.depthM));
       const H =
-        cfg.shape === 'mezzanine' ? Math.max(3.8, cfg.wallHeightM + 1.1) : cfg.wallHeightM;
+        cfg.shape === 'mezzanine' ? Math.max(3.8, cfg.wallHeightM + 1.0) : cfg.wallHeightM;
+      const archStyle = getEffectiveArchitecturalStyle(cfg);
+      const stiltH = getEffectiveStiltHeightM(cfg);
+      const pitchDeg = getEffectiveRoofPitchDeg(cfg);
+      const overhang = getEffectiveRoofOverhangM(cfg);
+      const studSpacing = (cfg.studSpacingMm ?? 600) / 1000;
+      const openings = getEffectiveOpenings(cfg);
 
       const colorDef = WOOD_COLORS.find((c) => c.id === cfg.woodColor) || WOOD_COLORS[1];
       const roofMatDef =
         ROOF_MATERIALS.find((r) => r.id === cfg.roofMaterial) || ROOF_MATERIALS[0];
 
-      const wallTex = trackTex(createWoodPlankTexture(colorDef.hex, colorDef.grainHex, true));
+      const isHorizontalCladding =
+        archStyle === 'louisiane' || archStyle === 'japonais-machiya' || archStyle === 'rondins';
+      const wallTex = trackTex(
+        createWoodPlankTexture(colorDef.hex, colorDef.grainHex, !isHorizontalCladding)
+      );
       const deckTex = trackTex(createWoodPlankTexture('#b2895d', '#825d36', false));
       const roofTex = trackTex(createRoofTexture(cfg.roofMaterial, roofMatDef.colorHex));
 
@@ -609,6 +626,15 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
           map: wallTex,
           roughness: cfg.woodType === 'shou-sugi-ban' ? 0.85 : 0.72,
           metalness: 0.03,
+          transparent: showFrameOnly,
+          opacity: showFrameOnly ? 0.16 : 1,
+          depthWrite: !showFrameOnly,
+        })
+      );
+      const studMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xd9b382,
+          roughness: 0.78,
         })
       );
       const interiorWallMat = trackMat(
@@ -634,7 +660,22 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
         })
       );
       const concreteMat = trackMat(
-        new THREE.MeshStandardMaterial({ color: 0x7b7d7f, roughness: 0.92 })
+        new THREE.MeshStandardMaterial({
+          color: archStyle === 'africain' ? 0x9b6446 : 0x7b7d7f,
+          roughness: 0.92,
+        })
+      );
+      const creamColumnMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: archStyle === 'louisiane' ? 0xf2eee4 : 0x5b3a24,
+          roughness: 0.68,
+        })
+      );
+      const shutterMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0x3b4d3f,
+          roughness: 0.72,
+        })
       );
       const frameMat = trackMat(
         new THREE.MeshStandardMaterial({
@@ -659,8 +700,11 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
       const roofCoverMat = trackMat(
         new THREE.MeshStandardMaterial({
           map: roofTex,
-          roughness: cfg.roofMaterial === 'zinc' ? 0.36 : 0.78,
-          metalness: cfg.roofMaterial === 'zinc' ? 0.55 : 0.05,
+          roughness: cfg.roofMaterial === 'zinc' ? 0.36 : cfg.roofMaterial === 'thatch' ? 0.95 : 0.78,
+          metalness: cfg.roofMaterial === 'zinc' ? 0.55 : 0.03,
+          transparent: showFrameOnly,
+          opacity: showFrameOnly ? 0.22 : 1,
+          depthWrite: !showFrameOnly,
         })
       );
       const deckMat = trackMat(
@@ -671,18 +715,52 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
         })
       );
 
-      // 1. Foundation concrete plinth
-      const plinthH = 0.28;
-      const plinth = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(W + 0.24, plinthH, D + 0.24)),
-        concreteMat
-      );
-      plinth.position.set(0, plinthH / 2, 0);
-      plinth.castShadow = true;
-      plinth.receiveShadow = true;
-      chaletGroup.add(plinth);
+      // 1. Foundation Plinth OR Louisiana Stilts (Pilotis)
+      const plinthH =
+        archStyle === 'louisiane'
+          ? Math.max(0.75, stiltH)
+          : archStyle === 'africain'
+          ? Math.max(0.42, stiltH)
+          : 0.28;
 
-      // Interior wooden floor slab (raised slightly above plinth to avoid z-fighting)
+      if (archStyle === 'louisiane') {
+        // Raised timber floor beam platform + visible stilt piers underneath
+        const rimDeck = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(W + 0.24, 0.22, D + 0.24)),
+          deckMat
+        );
+        rimDeck.position.set(0, plinthH - 0.11, 0);
+        rimDeck.castShadow = true;
+        rimDeck.receiveShadow = true;
+        chaletGroup.add(rimDeck);
+
+        const colsX = Math.max(3, Math.round(W / 2.6) + 1);
+        const colsZ = Math.max(3, Math.round(D / 2.6) + 1);
+        const stiltGeo = trackGeo(new THREE.BoxGeometry(0.18, plinthH - 0.18, 0.18));
+        const footingGeo = trackGeo(new THREE.BoxGeometry(0.32, 0.14, 0.32));
+        for (let ix = 0; ix < colsX; ix++) {
+          for (let iz = 0; iz < colsZ; iz++) {
+            const sx = -W / 2 + 0.2 + (ix / (colsX - 1)) * (W - 0.4);
+            const sz = -D / 2 + 0.2 + (iz / (colsZ - 1)) * (D - 0.4);
+            const post = new THREE.Mesh(stiltGeo, creamColumnMat);
+            post.position.set(sx, (plinthH - 0.18) / 2 + 0.07, sz);
+            post.castShadow = true;
+            const footing = new THREE.Mesh(footingGeo, concreteMat);
+            footing.position.set(sx, 0.07, sz);
+            chaletGroup.add(post, footing);
+          }
+        }
+      } else {
+        const plinth = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(W + 0.24, plinthH, D + 0.24)),
+          concreteMat
+        );
+        plinth.position.set(0, plinthH / 2, 0);
+        plinth.castShadow = true;
+        plinth.receiveShadow = true;
+        chaletGroup.add(plinth);
+      }
+
       const floorMesh = new THREE.Mesh(
         trackGeo(new THREE.BoxGeometry(W - 0.3, 0.08, D - 0.3)),
         interiorFloorMat
@@ -691,10 +769,9 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
       floorMesh.receiveShadow = true;
       chaletGroup.add(floorMesh);
 
-      const wallThick = Math.max(0.16, cfg.wallThickness / 1000);
+      const wallThick = Math.max(0.14, cfg.wallThickness / 1000);
       const baseY = plinthH;
 
-      // Helper to build wall with cutout or solid box
       const addWall = (
         w: number,
         h: number,
@@ -706,191 +783,316 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
       ) => {
         const m = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, h, d)), mat);
         m.position.set(x, y, z);
-        m.castShadow = true;
+        m.castShadow = !showFrameOnly;
         m.receiveShadow = true;
         chaletGroup.add(m);
         return m;
       };
 
-      // Helper to build multi-part window unit
-      const addWindowUnit = (
-        winW: number,
-        winH: number,
-        x: number,
-        y: number,
-        z: number,
-        rotY = 0
+      // Stacked horizontal logs builder for 'rondins' (Fuste) style
+      const buildLogWall = (
+        facade: FacadeSide,
+        spanLen: number,
+        isXAxis: boolean,
+        fixedCoord: number,
+        yPhaseShift: number
       ) => {
-        const wGroup = new THREE.Group();
-        wGroup.position.set(x, y, z);
-        wGroup.rotation.y = rotY;
+        const logR = Math.max(0.095, Math.min(0.135, wallThick * 0.55));
+        const courseH = logR * 1.82;
+        const courses = Math.max(6, Math.floor(H / courseH));
+        const tailOverhang = 0.32;
+        const facadeOps = openings
+          .filter((o) => o.facade === facade)
+          .map((o) => {
+            const cw = Math.min(spanLen - 0.5, o.widthM);
+            const ch = Math.min(H - 0.15, o.heightM);
+            const csill = o.kind === 'door' || o.kind === 'bay' ? 0 : Math.min(H - ch - 0.1, o.sillM);
+            const rawCx = ((o.offsetPct - 50) / 100) * (spanLen - cw - 0.4);
+            const cx = facade === 'back' || facade === 'right' ? -rawCx : rawCx;
+            return {
+              minX: cx - cw / 2,
+              maxX: cx + cw / 2,
+              minY: csill,
+              maxY: csill + ch,
+            };
+          });
 
-        const frameThick = 0.06;
-        const frameDepth = wallThick + 0.06;
+        for (let c = 0; c < courses; c++) {
+          const ly = baseY + logR * 0.85 + c * courseH + yPhaseShift;
+          if (ly > baseY + H + logR * 0.4) continue;
+          const localY = ly - baseY;
 
-        // Top, bottom, left, right frame bars
-        const topBar = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(winW, frameThick, frameDepth)),
-          frameMat
-        );
-        topBar.position.y = winH / 2 - frameThick / 2;
-        const botBar = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(winW, frameThick, frameDepth)),
-          frameMat
-        );
-        botBar.position.y = -winH / 2 + frameThick / 2;
-        const leftBar = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(frameThick, winH, frameDepth)),
-          frameMat
-        );
-        leftBar.position.x = -winW / 2 + frameThick / 2;
-        const rightBar = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(frameThick, winH, frameDepth)),
-          frameMat
-        );
-        rightBar.position.x = winW / 2 - frameThick / 2;
+          // Split wall span around openings intersecting this course height
+          let segments: [number, number][] = [
+            [-spanLen / 2 - tailOverhang, spanLen / 2 + tailOverhang],
+          ];
+          for (const op of facadeOps) {
+            if (localY + logR * 0.65 > op.minY && localY - logR * 0.65 < op.maxY) {
+              const nextSegs: [number, number][] = [];
+              for (const [s0, s1] of segments) {
+                if (op.maxX <= s0 || op.minX >= s1) {
+                  nextSegs.push([s0, s1]);
+                } else {
+                  if (op.minX - s0 > 0.18) nextSegs.push([s0, op.minX]);
+                  if (s1 - op.maxX > 0.18) nextSegs.push([op.maxX, s1]);
+                }
+              }
+              segments = nextSegs;
+            }
+          }
 
-        wGroup.add(topBar, botBar, leftBar, rightBar);
-
-        // Mullions based on windowStyle
-        if (cfg.windowStyle === 'atelier' || cfg.windowStyle === 'classic') {
-          const midMullion = new THREE.Mesh(
-            trackGeo(new THREE.BoxGeometry(0.035, winH - frameThick * 2, frameDepth * 0.7)),
-            frameMat
-          );
-          wGroup.add(midMullion);
+          for (const [segStart, segEnd] of segments) {
+            const segLen = segEnd - segStart;
+            if (segLen < 0.15) continue;
+            const mid = (segStart + segEnd) / 2;
+            const logGeo = trackGeo(new THREE.CylinderGeometry(logR, logR, segLen, 12));
+            if (isXAxis) {
+              logGeo.rotateZ(Math.PI / 2);
+            } else {
+              logGeo.rotateX(Math.PI / 2);
+            }
+            const logMesh = new THREE.Mesh(logGeo, wallMat);
+            logMesh.position.set(isXAxis ? mid : fixedCoord, ly, isXAxis ? fixedCoord : mid);
+            logMesh.castShadow = true;
+            logMesh.receiveShadow = true;
+            chaletGroup.add(logMesh);
+          }
         }
-        if (cfg.windowStyle === 'atelier') {
-          const crossBar = new THREE.Mesh(
-            trackGeo(new THREE.BoxGeometry(winW - frameThick * 2, 0.035, frameDepth * 0.7)),
-            frameMat
-          );
-          wGroup.add(crossBar);
-        }
-
-        // Glazing pane
-        const glass = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(winW - frameThick * 2, winH - frameThick * 2, 0.025)),
-          glassMat
-        );
-        wGroup.add(glass);
-
-        chaletGroup.add(wGroup);
       };
 
-      // Helper for entrance door
-      const addDoorUnit = (x: number, y: number, z: number, rotY = 0) => {
-        const dW = cfg.doorStyle === 'double-alpine' ? 1.5 : 1.05;
-        const dH = 2.15;
-        const dGroup = new THREE.Group();
-        dGroup.position.set(x, y, z);
-        dGroup.rotation.y = rotY;
-
-        const frame = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(dW + 0.12, dH + 0.08, wallThick + 0.08)),
-          frameMat
+      // Build timber frame studs along wall for Ossature mode!
+      const buildWallStuds = (spanLen: number, isXAxis: boolean, fixedCoord: number) => {
+        if (!showFrameOnly) return;
+        const studW = 0.055;
+        const studD = Math.max(0.12, wallThick - 0.03);
+        // Bottom & top double plates
+        const plateGeo = trackGeo(
+          new THREE.BoxGeometry(
+            isXAxis ? spanLen : studD,
+            0.06,
+            isXAxis ? studD : spanLen
+          )
         );
-        dGroup.add(frame);
-
-        const leafMat =
-          cfg.doorStyle === 'glazed-modern'
-            ? glassMat
-            : trackMat(new THREE.MeshStandardMaterial({ color: 0x6c472a, roughness: 0.65 }));
-        const leaf = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(dW - 0.04, dH - 0.04, wallThick + 0.1)),
-          leafMat
+        const botPlate = new THREE.Mesh(plateGeo, studMat);
+        botPlate.position.set(
+          isXAxis ? 0 : fixedCoord,
+          baseY + 0.03,
+          isXAxis ? fixedCoord : 0
         );
-        dGroup.add(leaf);
-
-        // Brushed steel handle
-        const handleMat = trackMat(
-          new THREE.MeshStandardMaterial({ color: 0xd0d4d9, metalness: 0.9, roughness: 0.2 })
+        const topPlate = new THREE.Mesh(plateGeo, studMat);
+        topPlate.position.set(
+          isXAxis ? 0 : fixedCoord,
+          baseY + H - 0.03,
+          isXAxis ? fixedCoord : 0
         );
-        const handle = new THREE.Mesh(
-          trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.45, 8)),
-          handleMat
-        );
-        handle.position.set(dW * 0.34, 0, (wallThick + 0.14) / 2);
-        dGroup.add(handle);
+        chaletGroup.add(botPlate, topPlate);
 
-        chaletGroup.add(dGroup);
+        const count = Math.max(2, Math.floor(spanLen / studSpacing) + 1);
+        const studGeo = trackGeo(
+          new THREE.BoxGeometry(
+            isXAxis ? studW : studD,
+            H - 0.12,
+            isXAxis ? studD : studW
+          )
+        );
+        for (let i = 0; i <= count; i++) {
+          const offset = -spanLen / 2 + Math.min(spanLen, i * studSpacing);
+          const stud = new THREE.Mesh(studGeo, studMat);
+          stud.position.set(
+            isXAxis ? offset : fixedCoord,
+            baseY + H / 2,
+            isXAxis ? fixedCoord : offset
+          );
+          chaletGroup.add(stud);
+        }
+      };
+
+      const addOpening3D = (op: ChaletOpening, facadeLen: number, posX: number, posZ: number, rotY: number) => {
+        const clampedW = Math.min(facadeLen - 0.5, op.widthM);
+        const clampedH = Math.min(H - 0.15, op.heightM);
+        const clampedSill = op.kind === 'door' || op.kind === 'bay' ? 0 : Math.min(H - clampedH - 0.1, op.sillM);
+        const centerLocal = ((op.offsetPct - 50) / 100) * (facadeLen - clampedW - 0.4);
+
+        const group = new THREE.Group();
+        group.position.set(posX, baseY + clampedSill + clampedH / 2, posZ);
+        group.rotation.y = rotY;
+        // Shift along local X
+        const shiftVec = new THREE.Vector3(centerLocal, 0, 0).applyAxisAngle(
+          new THREE.Vector3(0, 1, 0),
+          rotY
+        );
+        group.position.add(shiftVec);
+
+        if (op.kind === 'door') {
+          const dW = cfg.doorStyle === 'double-alpine' ? Math.max(1.3, clampedW) : clampedW;
+          const frame = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(dW + 0.1, clampedH + 0.06, wallThick + 0.08)),
+            frameMat
+          );
+          group.add(frame);
+
+          const leafMat =
+            cfg.doorStyle === 'glazed-modern'
+              ? glassMat
+              : trackMat(new THREE.MeshStandardMaterial({ color: 0x6c472a, roughness: 0.65 }));
+          const leaf = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(dW - 0.05, clampedH - 0.05, wallThick + 0.1)),
+            leafMat
+          );
+          group.add(leaf);
+
+          const handleMat = trackMat(
+            new THREE.MeshStandardMaterial({ color: 0xd0d4d9, metalness: 0.9, roughness: 0.2 })
+          );
+          const handle = new THREE.Mesh(
+            trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.42, 8)),
+            handleMat
+          );
+          handle.position.set(dW * 0.34, 0, (wallThick + 0.14) / 2);
+          group.add(handle);
+        } else {
+          const frameThick = 0.06;
+          const frameDepth = wallThick + 0.06;
+          const topBar = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(clampedW, frameThick, frameDepth)),
+            frameMat
+          );
+          topBar.position.y = clampedH / 2 - frameThick / 2;
+          const botBar = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(clampedW, frameThick, frameDepth)),
+            frameMat
+          );
+          botBar.position.y = -clampedH / 2 + frameThick / 2;
+          const leftBar = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(frameThick, clampedH, frameDepth)),
+            frameMat
+          );
+          leftBar.position.x = -clampedW / 2 + frameThick / 2;
+          const rightBar = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(frameThick, clampedH, frameDepth)),
+            frameMat
+          );
+          rightBar.position.x = clampedW / 2 - frameThick / 2;
+          group.add(topBar, botBar, leftBar, rightBar);
+
+          if (cfg.windowStyle === 'atelier' || cfg.windowStyle === 'classic') {
+            const midMullion = new THREE.Mesh(
+              trackGeo(new THREE.BoxGeometry(0.035, clampedH - frameThick * 2, frameDepth * 0.7)),
+              frameMat
+            );
+            group.add(midMullion);
+          }
+          if (cfg.windowStyle === 'atelier') {
+            const crossBar = new THREE.Mesh(
+              trackGeo(new THREE.BoxGeometry(clampedW - frameThick * 2, 0.035, frameDepth * 0.7)),
+              frameMat
+            );
+            group.add(crossBar);
+          }
+
+          const glass = new THREE.Mesh(
+            trackGeo(
+              new THREE.BoxGeometry(clampedW - frameThick * 2, clampedH - frameThick * 2, 0.025)
+            ),
+            glassMat
+          );
+          group.add(glass);
+
+          // Decorative louvered shutters for Style Louisiane windows
+          if (archStyle === 'louisiane' && op.kind === 'window') {
+            const shutterW = Math.min(0.42, clampedW * 0.34);
+            const sGeo = trackGeo(new THREE.BoxGeometry(shutterW, clampedH, 0.04));
+            const leftS = new THREE.Mesh(sGeo, shutterMat);
+            leftS.position.set(-clampedW / 2 - shutterW / 2 - 0.03, 0, frameDepth / 2 + 0.02);
+            const rightS = new THREE.Mesh(sGeo, shutterMat);
+            rightS.position.set(clampedW / 2 + shutterW / 2 + 0.03, 0, frameDepth / 2 + 0.02);
+            group.add(leftS, rightS);
+          }
+        }
+
+        // Lintel header beam visible in Ossature mode
+        if (showFrameOnly) {
+          const lintel = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(clampedW + 0.24, 0.16, wallThick)),
+            studMat
+          );
+          lintel.position.y = clampedH / 2 + 0.09;
+          group.add(lintel);
+        }
+
+        chaletGroup.add(group);
       };
 
       if (cfg.shape === 'A-frame') {
-        // A-Frame steep sloped structure
-        const ridgeH = Math.max(4.8, W * 0.65);
+        const ridgeH = Math.max(4.6, (W / 2) * Math.tan((pitchDeg * Math.PI) / 180) + 1.2);
         const aShape = new THREE.Shape();
         aShape.moveTo(-W / 2, 0);
         aShape.lineTo(W / 2, 0);
         aShape.lineTo(0, ridgeH);
         aShape.closePath();
 
-        // Back gable wall
         const backGeo = trackGeo(
           new THREE.ExtrudeGeometry(aShape, { depth: wallThick, bevelEnabled: false })
         );
         const backWall = new THREE.Mesh(backGeo, wallMat);
         backWall.position.set(0, baseY, -D / 2);
-        backWall.castShadow = true;
-        backWall.receiveShadow = true;
         chaletGroup.add(backWall);
 
-        // Front partial base + glazed triangle upper
-        addWall(W * 0.3, 2.2, wallThick, -W * 0.35, baseY + 1.1, D / 2 - wallThick / 2);
-        addWall(W * 0.3, 2.2, wallThick, W * 0.35, baseY + 1.1, D / 2 - wallThick / 2);
-        addWindowUnit(W * 0.44, 2.1, 0, baseY + 1.1, D / 2 - wallThick / 2);
-        addWindowUnit(W * 0.36, 1.4, 0, baseY + 3.0, D / 2 - wallThick / 2);
+        addWall(W, 2.25, wallThick, 0, baseY + 1.125, D / 2 - wallThick / 2);
+        openings.forEach((op) => {
+          if (op.facade === 'front') addOpening3D(op, W, 0, D / 2 - wallThick / 2, 0);
+        });
 
-        // Steep roof slopes (assigned to roofGroup so cutaway lifts them!)
-        const slopeLen = Math.hypot(W / 2 + 0.45, ridgeH + 0.3);
+        const slopeLen = Math.hypot(W / 2 + overhang, ridgeH + 0.25);
         const slopeAngle = Math.atan2(ridgeH, W / 2);
         const leftSlope = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(slopeLen, 0.22, D + 0.9)),
+          trackGeo(new THREE.BoxGeometry(slopeLen, 0.22, D + overhang * 2)),
           roofCoverMat
         );
         leftSlope.position.set(-W / 4 - 0.1, baseY + ridgeH / 2 + 0.08, 0);
         leftSlope.rotation.z = slopeAngle;
-        leftSlope.castShadow = true;
 
         const rightSlope = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(slopeLen, 0.22, D + 0.9)),
+          trackGeo(new THREE.BoxGeometry(slopeLen, 0.22, D + overhang * 2)),
           roofCoverMat
         );
         rightSlope.position.set(W / 4 + 0.1, baseY + ridgeH / 2 + 0.08, 0);
         rightSlope.rotation.z = -slopeAngle;
-        rightSlope.castShadow = true;
-
         roofGroup.add(leftSlope, rightSlope);
       } else {
-        // Standard walls for rectangle, mezzanine, and L-shape
-        // Back wall
-        addWall(W, H, wallThick, 0, baseY + H / 2, -D / 2 + wallThick / 2);
-        // Back windows
-        addWindowUnit(1.5, 1.3, -W * 0.24, baseY + 1.4, -D / 2 + wallThick / 2);
-        addWindowUnit(1.5, 1.3, W * 0.24, baseY + 1.4, -D / 2 + wallThick / 2);
+        // Perimeter structural walls: stacked cylindrical logs for 'rondins', or framed walls
+        if (archStyle === 'rondins' && !showFrameOnly) {
+          const logHalfCourse = Math.max(0.095, Math.min(0.135, wallThick * 0.55)) * 0.91;
+          buildLogWall('front', W, true, D / 2 - wallThick / 2, 0);
+          buildLogWall('back', W, true, -D / 2 + wallThick / 2, 0);
+          buildLogWall('left', D, false, -W / 2 + wallThick / 2, logHalfCourse);
+          buildLogWall('right', D, false, W / 2 - wallThick / 2, logHalfCourse);
+        } else {
+          addWall(W, H, wallThick, 0, baseY + H / 2, -D / 2 + wallThick / 2);
+          addWall(W, H, wallThick, 0, baseY + H / 2, D / 2 - wallThick / 2);
+          addWall(wallThick, H, D - wallThick * 2, -W / 2 + wallThick / 2, baseY + H / 2, 0);
+          addWall(wallThick, H, D - wallThick * 2, W / 2 - wallThick / 2, baseY + H / 2, 0);
+        }
 
-        // Left wall
-        addWall(wallThick, H, D - wallThick * 2, -W / 2 + wallThick / 2, baseY + H / 2, 0);
-        addWindowUnit(1.8, 1.6, -W / 2 + wallThick / 2, baseY + 1.45, 0, Math.PI / 2);
+        buildWallStuds(W, true, D / 2 - wallThick / 2);
+        buildWallStuds(W, true, -D / 2 + wallThick / 2);
+        buildWallStuds(D - wallThick * 2, false, -W / 2 + wallThick / 2);
+        buildWallStuds(D - wallThick * 2, false, W / 2 - wallThick / 2);
 
-        // Right wall
-        addWall(wallThick, H, D - wallThick * 2, W / 2 - wallThick / 2, baseY + H / 2, 0);
-        addWindowUnit(1.4, 1.3, W / 2 - wallThick / 2, baseY + 1.45, -D * 0.15, Math.PI / 2);
+        // Place user-defined openings on each of the 4 facades!
+        openings.forEach((op) => {
+          if (op.facade === 'front') {
+            addOpening3D(op, W, 0, D / 2 - wallThick / 2, 0);
+          } else if (op.facade === 'back') {
+            addOpening3D(op, W, 0, -D / 2 + wallThick / 2, Math.PI);
+          } else if (op.facade === 'left') {
+            addOpening3D(op, D, -W / 2 + wallThick / 2, 0, -Math.PI / 2);
+          } else if (op.facade === 'right') {
+            addOpening3D(op, D, W / 2 - wallThick / 2, 0, Math.PI / 2);
+          }
+        });
 
-        // Front wall segmented around panoramic bay & door
-        const bayW = Math.min(W * 0.45, cfg.windowStyle === 'panoramic' ? 3.8 : 2.6);
-        const bayH = Math.min(H - 0.35, 2.25);
-        // Header beam above front openings
-        addWall(W, Math.max(0.35, H - bayH), wallThick, 0, baseY + H - Math.max(0.35, H - bayH) / 2, D / 2 - wallThick / 2);
-        // Corner piers
-        addWall(W * 0.16, bayH, wallThick, -W / 2 + (W * 0.16) / 2, baseY + bayH / 2, D / 2 - wallThick / 2);
-        addWall(W * 0.16, bayH, wallThick, W / 2 - (W * 0.16) / 2, baseY + bayH / 2, D / 2 - wallThick / 2);
-
-        // Front panoramic window + door
-        addWindowUnit(bayW, bayH, -W * 0.11, baseY + bayH / 2, D / 2 - wallThick / 2);
-        addDoorUnit(W * 0.27, baseY + 1.08, D / 2 - wallThick / 2);
-
-        // L-shape perpendicular wing on back-right
+        // L-shape perpendicular wing
         if (cfg.shape === 'L-shape') {
           const wingW = Math.max(3.4, W * 0.42);
           const wingD = Math.max(3.2, D * 0.58);
@@ -902,26 +1104,18 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
             concreteMat
           );
           wingPlinth.position.set(wingX, plinthH / 2, wingZ);
-          wingPlinth.receiveShadow = true;
           chaletGroup.add(wingPlinth);
 
           addWall(wallThick, H, wingD, wingX + wingW / 2 - wallThick / 2, baseY + H / 2, wingZ);
           addWall(wallThick, H, wingD, wingX - wingW / 2 + wallThick / 2, baseY + H / 2, wingZ);
           addWall(wingW, H, wallThick, wingX, baseY + H / 2, wingZ + wingD / 2 - wallThick / 2);
-          addWindowUnit(
-            wingW * 0.55,
-            1.6,
-            wingX,
-            baseY + 1.4,
-            wingZ + wingD / 2 - wallThick / 2
-          );
         }
 
-        // Roof assembly (placed inside roofGroup for smooth cutaway lift!)
-        const overhang = 0.55;
+        // Roof assembly with exact pitchDeg & overhang
         const roofW = W + overhang * 2;
         const roofD = D + overhang * 2;
         const roofBaseY = baseY + H;
+        const pitchRad = (pitchDeg * Math.PI) / 180;
 
         if (cfg.roofType === 'flat') {
           const flatSlab = new THREE.Mesh(
@@ -929,7 +1123,7 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
             roofCoverMat
           );
           flatSlab.position.set(0, roofBaseY + 0.17, 0);
-          flatSlab.castShadow = true;
+          flatSlab.castShadow = !showFrameOnly;
           roofGroup.add(flatSlab);
 
           const parapet = new THREE.Mesh(
@@ -939,21 +1133,21 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
           parapet.position.set(0, roofBaseY + 0.34, 0);
           roofGroup.add(parapet);
         } else if (cfg.roofType === 'mono') {
-          const monoAngle = 0.24; // ~14 deg
+          const monoAngle = Math.max(0.08, Math.min(0.45, pitchRad));
           const monoSlab = new THREE.Mesh(
-            trackGeo(new THREE.BoxGeometry(roofW, 0.24, roofD + 0.4)),
+            trackGeo(new THREE.BoxGeometry(roofW, 0.22, roofD / Math.cos(monoAngle))),
             roofCoverMat
           );
-          monoSlab.position.set(0, roofBaseY + 0.55, 0);
+          const rise = Math.tan(monoAngle) * D;
+          monoSlab.position.set(0, roofBaseY + rise / 2 + 0.1, 0);
           monoSlab.rotation.x = monoAngle;
-          monoSlab.castShadow = true;
+          monoSlab.castShadow = !showFrameOnly;
           roofGroup.add(monoSlab);
 
-          // Clerestory side triangles
           const wedgeShape = new THREE.Shape();
           wedgeShape.moveTo(-D / 2, 0);
           wedgeShape.lineTo(D / 2, 0);
-          wedgeShape.lineTo(-D / 2, Math.tan(monoAngle) * D);
+          wedgeShape.lineTo(-D / 2, rise);
           wedgeShape.closePath();
           const wedgeGeo = trackGeo(
             new THREE.ExtrudeGeometry(wedgeShape, { depth: W, bevelEnabled: false })
@@ -963,60 +1157,68 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
           wedge.position.set(-W / 2, roofBaseY, 0);
           roofGroup.add(wedge);
         } else {
-          // Gable or alpine-steep
-          const pitchH = cfg.roofType === 'alpine-steep' ? D * 0.44 : D * 0.28;
+          // Gable or alpine-steep using exact pitchDeg
+          const pitchH = Math.max(0.6, (D / 2) * Math.tan(pitchRad));
           const gableShape = new THREE.Shape();
           gableShape.moveTo(-D / 2, 0);
           gableShape.lineTo(D / 2, 0);
           gableShape.lineTo(0, pitchH);
           gableShape.closePath();
 
-          // Extruded gable tympanums
           const gableGeo = trackGeo(
             new THREE.ExtrudeGeometry(gableShape, { depth: wallThick, bevelEnabled: false })
           );
           const leftGable = new THREE.Mesh(gableGeo, wallMat);
           leftGable.rotation.y = Math.PI / 2;
           leftGable.position.set(-W / 2, roofBaseY, 0);
-          leftGable.castShadow = true;
-
           const rightGable = new THREE.Mesh(gableGeo, wallMat);
           rightGable.rotation.y = Math.PI / 2;
           rightGable.position.set(W / 2 - wallThick, roofBaseY, 0);
-          rightGable.castShadow = true;
           roofGroup.add(leftGable, rightGable);
 
-          // Two pitched roof planes
           const halfRun = D / 2 + overhang;
-          const slopeLen = Math.hypot(halfRun, pitchH + overhang * 0.45);
+          const slopeLen = Math.hypot(halfRun, pitchH + overhang * Math.tan(pitchRad));
           const angle = Math.atan2(pitchH, D / 2);
 
           const frontPlane = new THREE.Mesh(
-            trackGeo(new THREE.BoxGeometry(roofW, 0.2, slopeLen)),
+            trackGeo(new THREE.BoxGeometry(roofW, 0.18, slopeLen)),
             roofCoverMat
           );
-          frontPlane.position.set(0, roofBaseY + pitchH / 2 + 0.04, halfRun / 2 - 0.12);
+          frontPlane.position.set(0, roofBaseY + pitchH / 2 + 0.04, halfRun / 2 - overhang * 0.18);
           frontPlane.rotation.x = angle;
-          frontPlane.castShadow = true;
+          frontPlane.castShadow = !showFrameOnly;
 
           const backPlane = new THREE.Mesh(
-            trackGeo(new THREE.BoxGeometry(roofW, 0.2, slopeLen)),
+            trackGeo(new THREE.BoxGeometry(roofW, 0.18, slopeLen)),
             roofCoverMat
           );
-          backPlane.position.set(0, roofBaseY + pitchH / 2 + 0.04, -halfRun / 2 + 0.12);
+          backPlane.position.set(0, roofBaseY + pitchH / 2 + 0.04, -halfRun / 2 + overhang * 0.18);
           backPlane.rotation.x = -angle;
-          backPlane.castShadow = true;
+          backPlane.castShadow = !showFrameOnly;
 
-          // Ridge beam cap
           const ridgeCap = new THREE.Mesh(
             trackGeo(new THREE.BoxGeometry(roofW + 0.04, 0.18, 0.24)),
             frameMat
           );
           ridgeCap.position.set(0, roofBaseY + pitchH + 0.12, 0);
-
           roofGroup.add(frontPlane, backPlane, ridgeCap);
 
-          // Optional Solar Panels on front roof slope
+          // Visible structural rafters (chevrons) in Ossature mode
+          if (showFrameOnly) {
+            const rCount = Math.max(4, Math.floor(roofW / studSpacing));
+            const rafterGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.18, slopeLen));
+            for (let r = 0; r <= rCount; r++) {
+              const rx = -roofW / 2 + (r / rCount) * roofW;
+              const rf = new THREE.Mesh(rafterGeo, studMat);
+              rf.position.set(rx, roofBaseY + pitchH / 2 - 0.06, halfRun / 2 - overhang * 0.18);
+              rf.rotation.x = angle;
+              const rb = new THREE.Mesh(rafterGeo, studMat);
+              rb.position.set(rx, roofBaseY + pitchH / 2 - 0.06, -halfRun / 2 + overhang * 0.18);
+              rb.rotation.x = -angle;
+              roofGroup.add(rf, rb);
+            }
+          }
+
           if (cfg.equipment.solarPanels) {
             const solarMat = trackMat(
               new THREE.MeshPhysicalMaterial({
@@ -1033,65 +1235,71 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
                 trackGeo(new THREE.BoxGeometry(1.25, 0.06, 1.65)),
                 solarMat
               );
-              panel.position.set(px, roofBaseY + pitchH * 0.56 + 0.16, halfRun * 0.48);
+              panel.position.set(px, roofBaseY + pitchH * 0.56 + 0.16, halfRun * 0.46);
               panel.rotation.x = angle;
               roofGroup.add(panel);
             }
           }
         }
 
-        // Wood stove chimney pipe if enabled
         if (cfg.equipment.woodStove) {
+          const stoveX =
+            cfg.stovePosition === 'center'
+              ? 0
+              : cfg.stovePosition === 'right'
+              ? W * 0.08
+              : -W * 0.34;
           const chimney = new THREE.Mesh(
             trackGeo(new THREE.CylinderGeometry(0.14, 0.14, 1.5, 16)),
             frameMat
           );
-          chimney.position.set(-W * 0.2, roofBaseY + 1.5, -D * 0.12);
-          chimney.castShadow = true;
+          chimney.position.set(stoveX, roofBaseY + 1.5, -D * 0.16);
           roofGroup.add(chimney);
         }
       }
 
-      // 2. Interior partitions & procedural furniture (so user can see & customize interior!)
+      // 2. Interior partitions & dynamic room layout
       const intFloorY = plinthH + 0.08;
+      const livingPct = (cfg.livingRatioPct ?? 58) / 100;
+      const splitX = -W / 2 + W * livingPct;
+
       if (cfg.bedrooms > 0) {
-        const splitX = W * 0.12;
-        const partW = 0.12;
         const partH = Math.min(2.5, H - 0.1);
         const partMesh = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(partW, partH, D * 0.84)),
+          trackGeo(new THREE.BoxGeometry(0.12, partH, D * 0.86)),
           interiorWallMat
         );
         partMesh.position.set(splitX, intFloorY + partH / 2, -D * 0.04);
         chaletGroup.add(partMesh);
 
-        // Beds proportional to bedrooms count
         const bedMat = trackMat(
           new THREE.MeshStandardMaterial({ color: 0xf0ede6, roughness: 0.85 })
         );
         const bedFrameMat = trackMat(
           new THREE.MeshStandardMaterial({ color: 0x6e4f35, roughness: 0.7 })
         );
+        const nightCenterX = splitX + (W / 2 - splitX) / 2;
         const visibleBeds = Math.min(cfg.bedrooms, 3);
         for (let b = 0; b < visibleBeds; b++) {
-          const bz = -D * 0.28 + b * 2.05;
+          const bz = -D * 0.28 + b * 2.0;
           if (bz < D * 0.34) {
             const bedBase = new THREE.Mesh(
-              trackGeo(new THREE.BoxGeometry(1.75, 0.26, 1.4)),
+              trackGeo(new THREE.BoxGeometry(Math.min(1.75, W / 2 - splitX - 0.35), 0.26, 1.35)),
               bedFrameMat
             );
-            bedBase.position.set(W * 0.31, intFloorY + 0.13, bz);
+            bedBase.position.set(nightCenterX, intFloorY + 0.13, bz);
             const mattress = new THREE.Mesh(
-              trackGeo(new THREE.BoxGeometry(1.68, 0.18, 1.32)),
+              trackGeo(new THREE.BoxGeometry(Math.min(1.68, W / 2 - splitX - 0.42), 0.18, 1.28)),
               bedMat
             );
-            mattress.position.set(W * 0.31, intFloorY + 0.35, bz);
+            mattress.position.set(nightCenterX, intFloorY + 0.35, bz);
             chaletGroup.add(bedBase, mattress);
           }
         }
       }
 
-      // Living room sofa & dining table on left zone
+      // Living room sofa & kitchen layout
+      const livingCenterX = -W / 2 + (W * livingPct) / 2;
       const sofaMat = trackMat(
         new THREE.MeshStandardMaterial({
           color: cfg.interiorStyle === 'contemporary-dark' ? 0x3b3f46 : 0xc4b8a6,
@@ -1099,35 +1307,52 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
         })
       );
       const sofaBase = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(2.1, 0.42, 0.85)),
+        trackGeo(new THREE.BoxGeometry(Math.min(2.1, W * livingPct * 0.55), 0.42, 0.82)),
         sofaMat
       );
-      sofaBase.position.set(-W * 0.2, intFloorY + 0.21, -D * 0.16);
-      const sofaBack = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(2.1, 0.45, 0.22)),
-        sofaMat
-      );
-      sofaBack.position.set(-W * 0.2, intFloorY + 0.52, -D * 0.16 - 0.31);
-      chaletGroup.add(sofaBase, sofaBack);
+      sofaBase.position.set(livingCenterX - 0.3, intFloorY + 0.21, 0.2);
+      chaletGroup.add(sofaBase);
 
-      // Oak dining table
-      const tableMat = trackMat(
-        new THREE.MeshStandardMaterial({ color: 0x8f6239, roughness: 0.62 })
+      // Kitchen counter according to kitchenLayout
+      const kitchenMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x363a40, roughness: 0.55 })
       );
-      const tableTop = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(1.5, 0.08, 0.85)),
-        tableMat
+      const kitchenCounter = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(Math.min(2.4, W * livingPct * 0.65), 0.9, 0.65)),
+        kitchenMat
       );
-      tableTop.position.set(-W * 0.22, intFloorY + 0.74, D * 0.16);
-      chaletGroup.add(tableTop);
+      kitchenCounter.position.set(livingCenterX, intFloorY + 0.45, -D / 2 + 0.52);
+      chaletGroup.add(kitchenCounter);
 
-      // Glowing wood stove inside if enabled
+      if (cfg.kitchenLayout === 'ilot') {
+        const island = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(1.4, 0.9, 0.75)),
+          kitchenMat
+        );
+        island.position.set(livingCenterX, intFloorY + 0.45, -D / 2 + 1.85);
+        chaletGroup.add(island);
+      } else if (cfg.kitchenLayout === 'L') {
+        const lWing = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(0.62, 0.9, 1.4)),
+          kitchenMat
+        );
+        lWing.position.set(-W / 2 + 0.52, intFloorY + 0.45, -D / 2 + 1.25);
+        chaletGroup.add(lWing);
+      }
+
+      // Wood stove at user's chosen position
       if (cfg.equipment.woodStove) {
+        const stoveX =
+          cfg.stovePosition === 'center'
+            ? 0
+            : cfg.stovePosition === 'right'
+            ? splitX - 0.45
+            : -W / 2 + 0.55;
         const stoveBody = new THREE.Mesh(
           trackGeo(new THREE.CylinderGeometry(0.28, 0.3, 0.95, 16)),
           frameMat
         );
-        stoveBody.position.set(-W * 0.36, intFloorY + 0.48, -D * 0.28);
+        stoveBody.position.set(stoveX, intFloorY + 0.48, -D * 0.16);
         const ember = new THREE.Mesh(
           trackGeo(new THREE.BoxGeometry(0.24, 0.22, 0.05)),
           trackMat(
@@ -1138,11 +1363,10 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
             })
           )
         );
-        ember.position.set(-W * 0.36, intFloorY + 0.42, -D * 0.28 + 0.28);
+        ember.position.set(stoveX, intFloorY + 0.42, -D * 0.16 + 0.28);
         chaletGroup.add(stoveBody, ember);
       }
 
-      // Mezzanine deck floor if mezzanine shape
       if (cfg.shape === 'mezzanine') {
         const mezzFloor = new THREE.Mesh(
           trackGeo(new THREE.BoxGeometry(W * 0.46, 0.14, D - 0.4)),
@@ -1152,12 +1376,13 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
         chaletGroup.add(mezzFloor);
       }
 
-      // 3. Optional Wooden Terrace + Railing + Outdoor Lounge
+      // 3. Terrace, Covered Veranda (Louisiane / Africain) & Japanese Koshi Screens
       if (cfg.hasTerrace) {
         const tDepth = Math.max(1.8, cfg.terraceDepth);
         const tZ = D / 2 + tDepth / 2;
+        const deckW = archStyle === 'louisiane' || archStyle === 'africain' ? W + 0.6 : W + 0.8;
         const deck = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(W + 0.8, 0.16, tDepth)),
+          trackGeo(new THREE.BoxGeometry(deckW, 0.16, tDepth)),
           deckMat
         );
         deck.position.set(0, plinthH - 0.04, tZ);
@@ -1165,56 +1390,155 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
         deck.receiveShadow = true;
         chaletGroup.add(deck);
 
-        // Terrace support posts
-        for (const px of [-W / 2, 0, W / 2]) {
+        // Under-deck posts
+        const underPosts = Math.max(3, Math.round(W / 2.8) + 1);
+        for (let i = 0; i < underPosts; i++) {
+          const px = -W / 2 + (i / (underPosts - 1)) * W;
           const post = new THREE.Mesh(
             trackGeo(new THREE.BoxGeometry(0.16, plinthH - 0.04, 0.16)),
-            frameMat
+            archStyle === 'louisiane' ? creamColumnMat : frameMat
           );
           post.position.set(px, (plinthH - 0.04) / 2, D / 2 + tDepth - 0.18);
           chaletGroup.add(post);
         }
 
-        // Front wooden steps
-        const step = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(2.2, 0.12, 0.45)),
-          deckMat
-        );
-        step.position.set(W * 0.27, 0.06, D / 2 + tDepth + 0.22);
-        step.receiveShadow = true;
-        chaletGroup.add(step);
+        if (archStyle === 'louisiane') {
+          // Covered veranda columns + pitched gallery roof + wooden balustrade + wide porch stairs
+          const colCount = Math.max(4, Math.round(W / 2.3) + 1);
+          const porchRoofH = H - 0.35;
+          const colGeo = trackGeo(new THREE.BoxGeometry(0.14, porchRoofH, 0.14));
+          for (let i = 0; i < colCount; i++) {
+            const cx = -deckW / 2 + 0.25 + (i / (colCount - 1)) * (deckW - 0.5);
+            const col = new THREE.Mesh(colGeo, creamColumnMat);
+            col.position.set(cx, plinthH + porchRoofH / 2, D / 2 + tDepth - 0.14);
+            col.castShadow = true;
+            chaletGroup.add(col);
+          }
 
-        // Glass + wood balustrade along left side of terrace
-        const railGlass = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(W * 0.56, 0.9, 0.03)),
-          glassMat
-        );
-        railGlass.position.set(-W * 0.18, plinthH + 0.48, D / 2 + tDepth - 0.08);
-        const railTop = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(W * 0.56, 0.05, 0.08)),
-          frameMat
-        );
-        railTop.position.set(-W * 0.18, plinthH + 0.95, D / 2 + tDepth - 0.08);
-        chaletGroup.add(railGlass, railTop);
+          // Pitched porch roof extending from wall eaves over gallery
+          const porchSlopeLen = Math.hypot(tDepth + 0.35, 0.38);
+          const porchRoof = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(deckW + 0.35, 0.14, porchSlopeLen)),
+            roofCoverMat
+          );
+          porchRoof.position.set(0, plinthH + porchRoofH + 0.18, D / 2 + tDepth / 2 + 0.08);
+          porchRoof.rotation.x = Math.atan2(0.38, tDepth + 0.35);
+          porchRoof.castShadow = !showFrameOnly;
+          roofGroup.add(porchRoof);
 
-        // Two minimalist lounge chairs on terrace
-        for (const cx of [-W * 0.28, -W * 0.08]) {
-          const chairSeat = new THREE.Mesh(
-            trackGeo(new THREE.BoxGeometry(0.68, 0.1, 0.72)),
-            deckMat
+          // Balustrades left & right of center stair opening
+          const stairW = 1.9;
+          const sideRailW = Math.max(0.8, (deckW - stairW) / 2 - 0.15);
+          for (const side of [-1, 1]) {
+            const rx = side * (stairW / 2 + sideRailW / 2);
+            const topR = new THREE.Mesh(
+              trackGeo(new THREE.BoxGeometry(sideRailW, 0.06, 0.08)),
+              creamColumnMat
+            );
+            topR.position.set(rx, plinthH + 0.92, D / 2 + tDepth - 0.12);
+            const botR = new THREE.Mesh(
+              trackGeo(new THREE.BoxGeometry(sideRailW, 0.05, 0.07)),
+              creamColumnMat
+            );
+            botR.position.set(rx, plinthH + 0.14, D / 2 + tDepth - 0.12);
+            chaletGroup.add(topR, botR);
+
+            const balCount = Math.max(4, Math.floor(sideRailW / 0.22));
+            const balGeo = trackGeo(new THREE.BoxGeometry(0.04, 0.74, 0.04));
+            for (let b = 0; b <= balCount; b++) {
+              const bx = rx - sideRailW / 2 + (b / balCount) * sideRailW;
+              const bal = new THREE.Mesh(balGeo, creamColumnMat);
+              bal.position.set(bx, plinthH + 0.53, D / 2 + tDepth - 0.12);
+              chaletGroup.add(bal);
+            }
+          }
+
+          // Multi-step staircase down to ground
+          const stepsCount = Math.max(3, Math.ceil(plinthH / 0.2));
+          for (let s = 0; s < stepsCount; s++) {
+            const frac = (s + 1) / (stepsCount + 1);
+            const stepM = new THREE.Mesh(
+              trackGeo(new THREE.BoxGeometry(stairW, 0.1, 0.32)),
+              deckMat
+            );
+            stepM.position.set(
+              0,
+              plinthH * (1 - frac),
+              D / 2 + tDepth + (s + 0.5) * 0.3
+            );
+            stepM.castShadow = true;
+            chaletGroup.add(stepM);
+          }
+        } else if (archStyle === 'africain') {
+          // Round hardwood posts + extended shaded veranda roof + warm terracotta steps
+          const colCount = Math.max(4, Math.round(W / 2.2) + 1);
+          const verandaH = H - 0.28;
+          const postGeo = trackGeo(new THREE.CylinderGeometry(0.085, 0.095, verandaH, 10));
+          for (let i = 0; i < colCount; i++) {
+            const cx = -deckW / 2 + 0.25 + (i / (colCount - 1)) * (deckW - 0.5);
+            const post = new THREE.Mesh(postGeo, creamColumnMat);
+            post.position.set(cx, plinthH + verandaH / 2, D / 2 + tDepth - 0.16);
+            post.castShadow = true;
+            chaletGroup.add(post);
+          }
+
+          const awningLen = Math.hypot(tDepth + 0.55, 0.55);
+          const safariAwning = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(deckW + 0.65, 0.24, awningLen)),
+            roofCoverMat
           );
-          chairSeat.position.set(cx, plinthH + 0.24, tZ + 0.1);
-          const chairBack = new THREE.Mesh(
-            trackGeo(new THREE.BoxGeometry(0.68, 0.52, 0.1)),
-            deckMat
+          safariAwning.position.set(0, plinthH + verandaH + 0.22, D / 2 + tDepth / 2 + 0.18);
+          safariAwning.rotation.x = Math.atan2(0.55, tDepth + 0.55);
+          safariAwning.castShadow = !showFrameOnly;
+          roofGroup.add(safariAwning);
+
+          // Rustic horizontal timber railing
+          const railBeam = new THREE.Mesh(
+            trackGeo(new THREE.CylinderGeometry(0.04, 0.04, deckW * 0.62, 8)),
+            creamColumnMat
           );
-          chairBack.position.set(cx, plinthH + 0.48, tZ - 0.22);
-          chairBack.rotation.x = -0.2;
-          chaletGroup.add(chairSeat, chairBack);
+          railBeam.rotation.z = Math.PI / 2;
+          railBeam.position.set(-deckW * 0.15, plinthH + 0.85, D / 2 + tDepth - 0.16);
+          chaletGroup.add(railBeam);
+
+          const step1 = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(2.4, plinthH * 0.5, 0.55)),
+            concreteMat
+          );
+          step1.position.set(W * 0.25, plinthH * 0.25, D / 2 + tDepth + 0.26);
+          chaletGroup.add(step1);
+        } else {
+          const step = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(2.2, 0.12, 0.45)),
+            archStyle === 'japonais-machiya' ? concreteMat : deckMat
+          );
+          step.position.set(W * 0.26, 0.06, D / 2 + tDepth + 0.22);
+          chaletGroup.add(step);
+
+          const railGlass = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(W * 0.56, 0.9, 0.03)),
+            glassMat
+          );
+          railGlass.position.set(-W * 0.18, plinthH + 0.48, D / 2 + tDepth - 0.08);
+          const railTop = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(W * 0.56, 0.05, 0.08)),
+            frameMat
+          );
+          railTop.position.set(-W * 0.18, plinthH + 0.95, D / 2 + tDepth - 0.08);
+          chaletGroup.add(railGlass, railTop);
         }
       }
 
-      // 4. Optional Cantilevered Balcony
+      if (archStyle === 'japonais-machiya') {
+        // Slatted timber koshi screen flanking front right side
+        const slatGeo = trackGeo(new THREE.BoxGeometry(0.045, H - 0.2, 0.07));
+        for (let s = 0; s < 10; s++) {
+          const slat = new THREE.Mesh(slatGeo, deckMat);
+          slat.position.set(W / 2 - 1.35 + s * 0.12, baseY + H / 2, D / 2 + 0.06);
+          chaletGroup.add(slat);
+        }
+      }
+
       if (cfg.hasBalcony) {
         const balY = baseY + H * 0.64;
         const balDeck = new THREE.Mesh(
@@ -1222,7 +1546,6 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
           deckMat
         );
         balDeck.position.set(-W * 0.08, balY, D / 2 + 0.68);
-        balDeck.castShadow = true;
         chaletGroup.add(balDeck);
 
         const balRail = new THREE.Mesh(
@@ -1323,14 +1646,12 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
       rebuildChalet,
     };
 
-    // Build initial chalet
-    rebuildChalet(configRef.current);
+    rebuildChalet(configRef.current, structureModeRef.current);
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
     requestRender();
 
-    // ResizeObserver for crisp container responsiveness
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const w = Math.max(300, entry.contentRect.width);
@@ -1367,12 +1688,10 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
     };
   }, []);
 
-  // Rebuild chalet geometry whenever config changes
   useEffect(() => {
-    sceneCtxRef.current?.rebuildChalet(config);
-  }, [config]);
+    sceneCtxRef.current?.rebuildChalet(config, structureMode);
+  }, [config, structureMode]);
 
-  // Smooth cutaway roof lift
   useEffect(() => {
     const ctx = sceneCtxRef.current;
     if (!ctx) return;
@@ -1426,29 +1745,35 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
 
   return (
     <div className={`relative overflow-hidden rounded-xl border border-[#E4E2DC] bg-[#DBE4EA] ${className}`}>
-      {/* Isolated WebGL mount container */}
       <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
 
-      {/* Minimal top-left dimensional overlay (no backdrop-blur over WebGL) */}
-      <div className="pointer-events-none absolute top-4 left-4 z-10 flex items-center gap-3 rounded-lg bg-[#1C1E21]/88 px-3.5 py-2 text-xs text-white shadow-sm">
+      {/* Minimal top-left precision dimension readout */}
+      <div className="pointer-events-none absolute top-4 left-4 z-10 flex flex-wrap items-center gap-2.5 rounded-lg bg-[#1C1E21]/88 px-3.5 py-2 text-xs text-white shadow-sm">
         <span className="font-display font-semibold tracking-tight">{config.projectName}</span>
         <span className="text-white/40" aria-hidden="true">
           ·
         </span>
+        <span className="text-white/85">
+          {ARCHITECTURAL_STYLES.find((s) => s.id === getEffectiveArchitecturalStyle(config))?.label}
+        </span>
+        <span className="text-white/40" aria-hidden="true">
+          ·
+        </span>
         <span className="font-mono tabular-nums text-[#E5C8A8]">
-          {Math.round(config.widthM * config.depthM)} m²
+          {(config.widthM * config.depthM).toFixed(1)} m²
         </span>
         <span className="text-white/40" aria-hidden="true">
           ·
         </span>
         <span className="font-mono tabular-nums text-white/80">
-          {config.widthM.toFixed(1)} × {config.depthM.toFixed(1)} m
+          {config.widthM.toFixed(2)} × {config.depthM.toFixed(2)} m · Pente{' '}
+          {getEffectiveRoofPitchDeg(config)}°
         </span>
       </div>
 
-      {/* Collapsible Bottom Control Dock (Zero Viewport Occlusion) */}
+      {/* Collapsible Bottom Control Dock */}
       <div
-        className={`absolute bottom-4 left-1/2 z-10 w-[min(94%,780px)] -translate-x-1/2 transition-transform duration-200 ${
+        className={`absolute bottom-4 left-1/2 z-10 w-[min(96%,860px)] -translate-x-1/2 transition-transform duration-200 ${
           hudOpen ? 'translate-y-0' : 'translate-y-[calc(100%-34px)]'
         }`}
       >
@@ -1490,8 +1815,22 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
             ))}
           </div>
 
-          {/* Actions: Roof Cutaway, Time of Day, Capture, Reset */}
           <div className="flex items-center gap-1.5">
+            {/* Ossature Bois / Auto-construction frame toggle */}
+            <button
+              type="button"
+              onClick={() => setStructureMode((v) => !v)}
+              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                structureMode
+                  ? 'bg-[#E5C8A8] text-[#1C1E21]'
+                  : 'bg-white/10 text-white hover:bg-white/20'
+              }`}
+              title="Voir les montants d'ossature bois et chevrons de charpente"
+            >
+              <Grid className="h-3.5 w-3.5" />
+              <span>{structureMode ? 'Ossature visible' : 'Ossature bois'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setRoofCutaway((v) => !v)}
@@ -1503,7 +1842,7 @@ export const ChaletViewport3D: React.FC<ChaletViewport3DProps> = ({
               title="Soulever la toiture pour inspecter l'intérieur"
             >
               {roofCutaway ? <Eye className="h-3.5 w-3.5" /> : <Layers className="h-3.5 w-3.5" />}
-              <span>{roofCutaway ? 'Toit ouvert' : 'Coupe intérieure'}</span>
+              <span>{roofCutaway ? 'Toit ouvert' : 'Coupe'}</span>
             </button>
 
             <div className="flex items-center rounded-md bg-white/10 p-0.5">

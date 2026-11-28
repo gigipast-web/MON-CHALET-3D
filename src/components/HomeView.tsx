@@ -24,7 +24,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onSelectModel })
           <div className="flex flex-col justify-between space-y-8 py-2 lg:col-span-5">
             <div className="space-y-5">
               <p className="text-xs font-medium tracking-wide text-[#9A5B25]">
-                Architecture bois sur mesure · Fabrication française
+                Architecture bois sur mesure · Livraison internationale
               </p>
               <h1 className="font-display text-4xl font-semibold leading-[1.12] tracking-tight text-[#1C1E21] [text-wrap:balance] sm:text-5xl">
                 Imaginez votre chalet en 3D, suivez sa construction jusqu’aux clés.
@@ -88,7 +88,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onSelectModel })
               20 à 120+ m²
             </p>
             <p className="text-sm text-[#5A5E66]">
-              Studio, double pente, toit plat, L ou A-Frame sur mesure
+              Ossature bois, rondins, style Louisiane, lodge africain, nordique ou japonais
             </p>
           </div>
           <div className="space-y-1">
@@ -112,7 +112,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onSelectModel })
               Kit ou Clés en main
             </p>
             <p className="text-sm text-[#5A5E66]">
-              Préfabrication atelier garantie décennale et livraison France
+              Préfabrication atelier, garantie structurelle et livraison internationale
             </p>
           </div>
         </div>
@@ -240,7 +240,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onSelectModel })
                 <div>
                   <p className="text-sm font-semibold text-[#1C1E21]">Garantie décennale</p>
                   <p className="text-xs text-[#5A5E66]">
-                    Conformité RE2020 et normes Eurocode 5 neige & vent
+                    Haute performance thermique et normes Eurocode 5 neige & vent
                   </p>
                 </div>
               </div>

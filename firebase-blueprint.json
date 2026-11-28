@@ -1,0 +1,205 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated client profile storing contact details and registration metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication UID matching the document ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified Google account email address."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Client full display name."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional client phone number."
+        },
+        "country": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional country of the chalet project."
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional city or region of the chalet project."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account profile was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "ChaletProject": {
+      "title": "ChaletProject",
+      "description": "Saved custom 3D chalet project with architectural configuration, quote total, and 13 construction stages.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Project document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Custom project name."
+        },
+        "reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Project dossier reference code."
+        },
+        "updatedAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Localized display date of the last project update."
+        },
+        "quoteTTC": {
+          "type": "number",
+          "description": "Computed total TTC price in EUR."
+        },
+        "currentStep": {
+          "type": "integer",
+          "description": "Current active construction step from 1 to 13."
+        },
+        "config": {
+          "type": "object",
+          "description": "Native map holding all 3D chalet geometry, architectural style, materials, and openings."
+        },
+        "steps": {
+          "type": "array",
+          "description": "Bounded list of up to 13 construction step objects with checklists and status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of project creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last project modification."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "reference",
+        "updatedAtLabel",
+        "quoteTTC",
+        "currentStep",
+        "config",
+        "steps",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ConstructorMessage": {
+      "title": "ConstructorMessage",
+      "description": "Message exchanged between the registered client and the assigned builder team.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Message document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "sender": {
+          "type": "string",
+          "enum": ["client", "constructeur"],
+          "description": "Origin of the message."
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display author name."
+        },
+        "timestamp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Formatted display timestamp."
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Message body."
+        },
+        "attachmentLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Optional attached 3D technical sheet reference."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was stored."
+        }
+      },
+      "required": ["id", "ownerId", "sender", "author", "timestamp", "content", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner-only user profile document containing PII."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ChaletProject" },
+      "description": "User-owned saved 3D chalet designs and 13-stage construction trackers."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ConstructorMessage" },
+      "description": "User-owned builder consultation message thread."
+    }
+  }
+}

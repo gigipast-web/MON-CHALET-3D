@@ -2,5 +2,7 @@
   "name": "MON CHALET 3D",
   "description": "Configurateur architectural 3D de chalets en bois, calcul automatique de devis, plans sur mesure et suivi complet de construction de A à Z.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

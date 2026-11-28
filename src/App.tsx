@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { Menu, X } from 'lucide-react';
 import { AccountView } from './components/AccountView';
+import { AuthRegistrationModal } from './components/AuthRegistrationModal';
 import { Builder3DView } from './components/Builder3DView';
 import { CatalogView } from './components/CatalogView';
 import { ConstructionView } from './components/ConstructionView';
@@ -15,6 +17,19 @@ import {
   calculateQuote,
   createConstructionSteps,
 } from './data/chaletData';
+import { auth, googleProvider } from './firebase';
+import {
+  RegistrationDraft,
+  UserProfile,
+  deleteProjectFromFirestore,
+  ensureUserProfileAndBootstrap,
+  sanitizeChaletConfig,
+  saveProjectToFirestore,
+  sendMessageToFirestore,
+  subscribeToUserWorkspace,
+  updateProjectStepsInFirestore,
+  updateUserProfileInFirestore,
+} from './services/firestoreService';
 import {
   AppSection,
   CatalogModel,
@@ -30,10 +45,42 @@ const STORAGE_KEYS = {
   config: 'monchalet3d_active_config_v1',
 };
 
+function mapAuthErrorToFrench(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  if (code === 'auth/popup-closed-by-user') {
+    return 'La fenêtre Google a été fermée avant la fin de l’inscription.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Votre navigateur a bloqué la fenêtre de connexion. Veuillez autoriser les pop-ups pour ce site.';
+  }
+  if (code === 'auth/cancelled-popup-request') {
+    return 'Connexion annulée. Veuillez réessayer.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Erreur réseau lors de la connexion. Vérifiez votre connexion internet.';
+  }
+  return error instanceof Error
+    ? error.message
+    : 'Impossible de finaliser la connexion Google pour le moment.';
+}
+
 export default function App() {
   const [section, setSection] = useState<AppSection>('accueil');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [registerModalOpen, setRegisterModalOpen] = useState(false);
+
+  const authBootstrappingRef = useRef(false);
+  const pendingSaveAfterAuthRef = useRef(false);
 
   const [config, setConfig] = useState<ChaletConfig>(() => {
     try {
@@ -86,25 +133,164 @@ export default function App() {
   }, [config]);
 
   useEffect(() => {
+    if (user) return;
     try {
       localStorage.setItem(STORAGE_KEYS.projects, JSON.stringify(projects));
     } catch {
       // ignore
     }
-  }, [projects]);
+  }, [projects, user]);
 
   useEffect(() => {
+    if (user) return;
     try {
       localStorage.setItem(STORAGE_KEYS.messages, JSON.stringify(messages));
     } catch {
       // ignore
     }
-  }, [messages]);
+  }, [messages, user]);
+
+  // Listen to Firebase Auth state
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthReady(true);
+
+      if (!firebaseUser) {
+        setUserProfile(null);
+        return;
+      }
+
+      if (!authBootstrappingRef.current) {
+        try {
+          await ensureUserProfileAndBootstrap(firebaseUser, null, config);
+        } catch (err) {
+          console.error('Erreur initialisation profil:', err);
+        }
+      }
+    });
+    return () => unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Subscribe to real-time Firestore collections ONLY when authenticated & ready
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    const unsubscribe = subscribeToUserWorkspace(user.uid, {
+      onProfile: (profile) => {
+        setUserProfile(profile);
+      },
+      onProjects: (cloudProjects) => {
+        setProjects(cloudProjects);
+        if (cloudProjects.length > 0) {
+          setActiveProjectId((prev) =>
+            cloudProjects.some((p) => p.id === prev) ? prev : cloudProjects[0].id
+          );
+        }
+      },
+      onMessages: (cloudMessages) => {
+        setMessages(cloudMessages);
+      },
+    });
+
+    return () => unsubscribe();
+  }, [authReady, user]);
 
   const navigateTo = (target: AppSection) => {
     setSection(target);
     setMobileMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const persistProjectForSignedInUser = async (uid: string, currentProjects: SavedProject[]) => {
+    const cleanConfig = sanitizeChaletConfig(config);
+    const cleanName = cleanConfig.projectName;
+    const existing = currentProjects.find(
+      (p) => p.name.toLowerCase() === cleanName.toLowerCase()
+    );
+    const nowLabel = new Date().toLocaleDateString('fr-FR', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+
+    if (existing) {
+      const updated: SavedProject = {
+        ...existing,
+        name: cleanName,
+        updatedAt: nowLabel,
+        config: cleanConfig,
+        quoteTTC: Math.round(quote.totalTTC),
+      };
+      await saveProjectToFirestore(uid, updated, false);
+      setActiveProjectId(existing.id);
+    } else {
+      const newId = `proj-${Date.now()}`;
+      const newRef = `MC3D-2026-${String(Math.floor(100 + Math.random() * 899))}`;
+      const newProj: SavedProject = {
+        id: newId,
+        name: cleanName,
+        updatedAt: nowLabel,
+        reference: newRef,
+        config: cleanConfig,
+        quoteTTC: Math.round(quote.totalTTC),
+        currentStep: 1,
+        steps: createConstructionSteps(cleanName),
+      };
+      await saveProjectToFirestore(uid, newProj, true);
+      setActiveProjectId(newId);
+    }
+  };
+
+  const handleRegisterWithGoogle = async (draft: RegistrationDraft) => {
+    setAuthLoading(true);
+    setAuthError(null);
+    authBootstrappingRef.current = true;
+
+    try {
+      const credential = await signInWithPopup(auth, googleProvider);
+      const { createdNewProfile, bootstrappedProjectId } =
+        await ensureUserProfileAndBootstrap(credential.user, draft, config);
+
+      if (bootstrappedProjectId) {
+        setActiveProjectId(bootstrappedProjectId);
+      }
+
+      if (pendingSaveAfterAuthRef.current && !createdNewProfile) {
+        await persistProjectForSignedInUser(credential.user.uid, projects);
+      }
+
+      if (pendingSaveAfterAuthRef.current) {
+        setSaveFeedback('Projet enregistré dans votre compte');
+        window.setTimeout(() => setSaveFeedback(null), 2800);
+      }
+
+      pendingSaveAfterAuthRef.current = false;
+      setRegisterModalOpen(false);
+    } catch (error) {
+      setAuthError(mapAuthErrorToFrench(error));
+    } finally {
+      authBootstrappingRef.current = false;
+      setAuthLoading(false);
+    }
+  };
+
+  const handleUpdateProfile = async (draft: RegistrationDraft) => {
+    if (!user) return;
+    await updateUserProfileInFirestore(
+      user.uid,
+      user.email || userProfile?.email || 'client@monchalet3d.app',
+      draft
+    );
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    setUserProfile(null);
+    setProjects(INITIAL_SAVED_PROJECTS);
+    setMessages(INITIAL_MESSAGES);
+    setActiveProjectId(INITIAL_SAVED_PROJECTS[0].id);
   };
 
   const handleSelectModel = (model: CatalogModel) => {
@@ -131,111 +317,122 @@ export default function App() {
     navigateTo('devis');
   };
 
-  const handleSaveProject = () => {
-    const cleanName = config.projectName.trim() || 'Mon Chalet Sur-Mesure';
-    const existing = projects.find(
-      (p) => p.name.toLowerCase() === cleanName.toLowerCase()
-    );
-    const nowLabel = new Date().toLocaleDateString('fr-FR', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    });
-
-    if (existing) {
-      setProjects((prev) =>
-        prev.map((p) =>
-          p.id === existing.id
-            ? {
-                ...p,
-                updatedAt: nowLabel,
-                config: { ...config, projectName: cleanName },
-                quoteTTC: quote.totalTTC,
-              }
-            : p
-        )
-      );
-      setActiveProjectId(existing.id);
-    } else {
-      const newId = `proj-${Date.now()}`;
-      const newRef = `MC3D-2026-${String(Math.floor(100 + Math.random() * 899))}`;
-      const newProj: SavedProject = {
-        id: newId,
-        name: cleanName,
-        updatedAt: nowLabel,
-        reference: newRef,
-        config: { ...config, projectName: cleanName },
-        quoteTTC: quote.totalTTC,
-        currentStep: 1,
-        steps: createConstructionSteps(cleanName),
-      };
-      setProjects((prev) => [newProj, ...prev]);
-      setActiveProjectId(newId);
+  const handleSaveProject = async () => {
+    if (!user) {
+      pendingSaveAfterAuthRef.current = true;
+      setAuthError(null);
+      setRegisterModalOpen(true);
+      return;
     }
 
+    await persistProjectForSignedInUser(user.uid, projects);
     setSaveFeedback('Projet enregistré');
     window.setTimeout(() => setSaveFeedback(null), 2400);
   };
 
-  const handleToggleChecklist = (
+  const handleToggleChecklist = async (
     projectId: string,
     stepNumber: number,
     itemId: string
   ) => {
+    const target = projects.find((p) => p.id === projectId);
+    if (!target) return;
+
+    const nextSteps = target.steps.map((step) => {
+      if (step.number !== stepNumber) return step;
+      const nextChecklist = step.checklist.map((item) =>
+        item.id === itemId ? { ...item, done: !item.done } : item
+      );
+      const allDone = nextChecklist.every((i) => i.done);
+      return {
+        ...step,
+        checklist: nextChecklist,
+        status: allDone ? ('completed' as const) : step.status,
+      };
+    });
+
+    const activeStep =
+      nextSteps.find((s) => s.status === 'in-progress')?.number ||
+      nextSteps.find((s) => s.status === 'upcoming')?.number ||
+      13;
+
     setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const nextSteps = proj.steps.map((step) => {
-          if (step.number !== stepNumber) return step;
-          const nextChecklist = step.checklist.map((item) =>
-            item.id === itemId ? { ...item, done: !item.done } : item
-          );
-          const allDone = nextChecklist.every((i) => i.done);
-          return {
-            ...step,
-            checklist: nextChecklist,
-            status: allDone ? ('completed' as const) : step.status,
-          };
-        });
-        return { ...proj, steps: nextSteps };
-      })
+      prev.map((proj) =>
+        proj.id === projectId
+          ? { ...proj, currentStep: activeStep, steps: nextSteps }
+          : proj
+      )
     );
+
+    if (user) {
+      const nowLabel = new Date().toLocaleDateString('fr-FR', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      });
+      await updateProjectStepsInFirestore(user.uid, projectId, activeStep, nextSteps, nowLabel);
+    }
   };
 
-  const handleUpdateStepStatus = (
+  const handleUpdateStepStatus = async (
     projectId: string,
     stepNumber: number,
     status: ConstructionStepStatus
   ) => {
-    setProjects((prev) =>
-      prev.map((proj) => {
-        if (proj.id !== projectId) return proj;
-        const nextSteps = proj.steps.map((step) =>
-          step.number === stepNumber
-            ? {
-                ...step,
-                status,
-                completedDate:
-                  status === 'completed'
-                    ? new Date().toLocaleDateString('fr-FR', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric',
-                      })
-                    : undefined,
-              }
-            : step
-        );
-        const activeStep =
-          nextSteps.find((s) => s.status === 'in-progress')?.number ||
-          nextSteps.find((s) => s.status === 'upcoming')?.number ||
-          13;
-        return { ...proj, currentStep: activeStep, steps: nextSteps };
-      })
+    const target = projects.find((p) => p.id === projectId);
+    if (!target) return;
+
+    const nextSteps = target.steps.map((step) =>
+      step.number === stepNumber
+        ? {
+            ...step,
+            status,
+            completedDate:
+              status === 'completed'
+                ? new Date().toLocaleDateString('fr-FR', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                  })
+                : undefined,
+          }
+        : step
     );
+    const activeStep =
+      nextSteps.find((s) => s.status === 'in-progress')?.number ||
+      nextSteps.find((s) => s.status === 'upcoming')?.number ||
+      13;
+
+    setProjects((prev) =>
+      prev.map((proj) =>
+        proj.id === projectId
+          ? { ...proj, currentStep: activeStep, steps: nextSteps }
+          : proj
+      )
+    );
+
+    if (user) {
+      const nowLabel = new Date().toLocaleDateString('fr-FR', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      });
+      await updateProjectStepsInFirestore(user.uid, projectId, activeStep, nextSteps, nowLabel);
+    }
   };
 
-  const handleSendMessage = (text: string, includeProjectRef?: string) => {
+  const handleDeleteProject = async (id: string) => {
+    if (user) {
+      await deleteProjectFromFirestore(user.uid, id);
+    } else {
+      setProjects((prev) => prev.filter((p) => p.id !== id));
+      if (activeProjectId === id && projects[0]) {
+        setActiveProjectId(projects[0].id);
+      }
+    }
+  };
+
+  const handleSendMessage = async (text: string, includeProjectRef?: string) => {
     const nowTime = new Date().toLocaleTimeString('fr-FR', {
       hour: '2-digit',
       minute: '2-digit',
@@ -243,12 +440,17 @@ export default function App() {
     const clientMsg: ConstructorMessage = {
       id: `m-${Date.now()}`,
       sender: 'client',
-      author: 'Vous',
+      author: userProfile?.displayName || user?.displayName || 'Vous',
       timestamp: `Aujourd'hui · ${nowTime}`,
       content: text,
       attachmentLabel: includeProjectRef,
     };
-    setMessages((prev) => [...prev, clientMsg]);
+
+    if (user) {
+      await sendMessageToFirestore(user.uid, clientMsg);
+    } else {
+      setMessages((prev) => [...prev, clientMsg]);
+    }
   };
 
   const isPlansDevisGroup =
@@ -338,7 +540,7 @@ export default function App() {
                   : 'bg-[#1C1E21] text-white hover:bg-[#32363B]'
               }`}
             >
-              Mon compte
+              {user ? 'Mon compte' : 'Inscription / Connexion'}
             </button>
 
             <button
@@ -487,31 +689,53 @@ export default function App() {
         )}
 
         {section === 'construction' && (
-          <ConstructionView
-            projects={projects}
-            activeProjectId={activeProjectId}
-            onSelectProject={setActiveProjectId}
-            onToggleChecklist={handleToggleChecklist}
-            onUpdateStepStatus={handleUpdateStepStatus}
-          />
+          <>
+            {!user && authReady && (
+              <div className="border-b border-[#E4E2DC] bg-white">
+                <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-6 py-3 text-xs">
+                  <p className="text-[#5A5E66]">
+                    Aperçu local du suivi de chantier. Inscrivez-vous pour mémoriser et synchroniser
+                    vos validations de travaux.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('compte')}
+                    className="font-semibold text-[#9A5B25] hover:underline whitespace-nowrap shrink-0"
+                  >
+                    Créer mon compte client →
+                  </button>
+                </div>
+              </div>
+            )}
+            <ConstructionView
+              projects={projects}
+              activeProjectId={activeProjectId}
+              onSelectProject={setActiveProjectId}
+              onToggleChecklist={handleToggleChecklist}
+              onUpdateStepStatus={handleUpdateStepStatus}
+            />
+          </>
         )}
 
         {section === 'compte' && (
           <AccountView
+            user={user}
+            authReady={authReady}
+            userProfile={userProfile}
+            authLoading={authLoading}
+            authError={authError}
             projects={projects}
             invoices={INITIAL_INVOICES}
             messages={messages}
+            onRegisterWithGoogle={handleRegisterWithGoogle}
+            onUpdateProfile={handleUpdateProfile}
+            onSignOut={handleSignOut}
             onLoadProject={(proj) => {
               setConfig(proj.config);
               setActiveProjectId(proj.id);
               navigateTo('constructeur');
             }}
-            onDeleteProject={(id) => {
-              setProjects((prev) => prev.filter((p) => p.id !== id));
-              if (activeProjectId === id && projects[0]) {
-                setActiveProjectId(projects[0].id);
-              }
-            }}
+            onDeleteProject={handleDeleteProject}
             onOpenConstruction={(projectId) => {
               setActiveProjectId(projectId);
               navigateTo('construction');
@@ -520,10 +744,24 @@ export default function App() {
               setConfig(proj.config);
               navigateTo('plans');
             }}
+            onOpenBuilder={() => navigateTo('constructeur')}
             onSendMessage={handleSendMessage}
           />
         )}
       </main>
+
+      {/* Registration Modal triggered when saving while logged out */}
+      <AuthRegistrationModal
+        isOpen={registerModalOpen}
+        onClose={() => {
+          pendingSaveAfterAuthRef.current = false;
+          setRegisterModalOpen(false);
+        }}
+        onRegisterWithGoogle={handleRegisterWithGoogle}
+        projectName={config.projectName || 'Mon Chalet Sur-Mesure'}
+        authLoading={authLoading}
+        authError={authError}
+      />
 
       {/* Clean Architectural Footer */}
       <footer className="border-t border-[#E4E2DC] bg-white">
@@ -531,8 +769,7 @@ export default function App() {
           <div className="space-y-1">
             <p className="font-display text-sm font-semibold text-[#1C1E21]">MON CHALET 3D</p>
             <p>
-              Conception 3D, chalets en kit, clés en main & suivi de chantier · Savoie & France
-              entière
+              Conception 3D, chalets en kit, clés en main & suivi de chantier · International
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-6">
@@ -583,7 +820,7 @@ export default function App() {
               onClick={() => navigateTo('compte')}
               className="hover:text-[#1C1E21]"
             >
-              Mon compte
+              {user ? 'Mon compte' : 'Inscription / Connexion'}
             </button>
           </div>
         </div>

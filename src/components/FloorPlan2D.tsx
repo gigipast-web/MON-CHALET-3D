@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Compass, Download, Layers, Maximize2 } from 'lucide-react';
+import { Compass, Download, Grid, Layers, Maximize2 } from 'lucide-react';
+import { getEffectiveOpenings } from '../data/chaletData';
 import { ChaletConfig } from '../types/chalet';
 import { generatePlanPdf } from '../utils/pdfGenerator';
 
@@ -10,15 +11,20 @@ interface FloorPlan2DProps {
 export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
   const [showDimensions, setShowDimensions] = useState(true);
   const [showFurniture, setShowFurniture] = useState(true);
+  const [showStudGrid, setShowStudGrid] = useState(false);
   const [showNetworks, setShowNetworks] = useState(false);
 
   const W = config.widthM;
   const D = config.depthM;
   const terraceD = config.hasTerrace ? config.terraceDepth : 0;
-  const totalSurface = Math.round(W * D);
-  const terraceSurface = Math.round(W * terraceD);
+  const totalSurface = W * D;
+  const terraceSurface = W * terraceD;
+  const volumeM3 = totalSurface * config.wallHeightM;
+  const perimeter = 2 * (W + D);
 
-  // SVG scaling into 720x480 architectural sheet
+  const openings = getEffectiveOpenings(config);
+  const studSpacingM = (config.studSpacingMm ?? 600) / 1000;
+
   const padX = 95;
   const padY = 65;
   const maxW = 530;
@@ -31,16 +37,16 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
   const originX = padX + (maxW - wPx) / 2;
   const originY = padY;
 
-  const wallPx = Math.max(5, (config.wallThickness / 1000) * scale);
+  const wallPx = Math.max(6, (config.wallThickness / 1000) * scale);
   const hasBedrooms = config.bedrooms > 0;
-  const livingRatio = hasBedrooms ? 0.58 : 1.0;
-  const livingW = wPx * livingRatio;
+  const livingRatio = (config.livingRatioPct ?? 58) / 100;
+  const effectiveLivingRatio = hasBedrooms ? livingRatio : 1.0;
+  const livingW = wPx * effectiveLivingRatio;
   const nightW = wPx - livingW;
 
   const nightSlots = Math.max(1, config.bedrooms + config.bathrooms);
   const slotH = dPx / nightSlots;
-
-  const livingSqm = Math.round(totalSurface * livingRatio);
+  const livingSqm = (totalSurface * effectiveLivingRatio).toFixed(1);
 
   return (
     <div className="space-y-4">
@@ -56,7 +62,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
                 : 'bg-[#F3F1EC] text-[#4E525A] hover:text-[#1C1E21]'
             }`}
           >
-            Cotations ({W.toFixed(1)}×{D.toFixed(1)} m)
+            Cotations ({W.toFixed(2)}×{D.toFixed(2)} m)
           </button>
           <button
             type="button"
@@ -68,6 +74,18 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
             }`}
           >
             Mobilier
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowStudGrid((v) => !v)}
+            className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              showStudGrid
+                ? 'bg-[#9A5B25] text-white'
+                : 'bg-[#F3F1EC] text-[#4E525A] hover:text-[#1C1E21]'
+            }`}
+          >
+            <Grid className="h-3.5 w-3.5" />
+            <span>Montants ({config.studSpacingMm ?? 600} mm)</span>
           </button>
           <button
             type="button"
@@ -103,23 +121,17 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
         >
           <defs>
             <pattern id="grid-small" width="16" height="16" patternUnits="userSpaceOnUse">
-              <path
-                d="M 16 0 L 0 0 0 16"
-                fill="none"
-                stroke="#EFECE4"
-                strokeWidth="0.7"
-              />
+              <path d="M 16 0 L 0 0 0 16" fill="none" stroke="#EFECE4" strokeWidth="0.7" />
             </pattern>
             <pattern id="terrace-slats" width="12" height="8" patternUnits="userSpaceOnUse">
               <line x1="0" y1="8" x2="12" y2="8" stroke="#D8C7B2" strokeWidth="0.9" />
             </pattern>
           </defs>
 
-          {/* Architectural grid sheet */}
           <rect x="0" y="0" width="720" height="470" fill="#FCFBF8" />
           <rect x="16" y="16" width="688" height="438" fill="url(#grid-small)" stroke="#E4E2DC" />
 
-          {/* Terrace area */}
+          {/* Terrace */}
           {config.hasTerrace && (
             <g>
               <rect
@@ -138,12 +150,11 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
                 textAnchor="middle"
                 className="fill-[#9A5B25] text-[11px] font-semibold"
               >
-                TERRASSE BOIS · {terraceSurface} m²
+                TERRASSE BOIS · {terraceSurface.toFixed(1)} m²
               </text>
             </g>
           )}
 
-          {/* Balcony overhang indicator */}
           {config.hasBalcony && (
             <rect
               x={originX + wPx * 0.14}
@@ -157,7 +168,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
             />
           )}
 
-          {/* Chalet Interior Floor */}
+          {/* Chalet Perimeter Wall */}
           <rect
             x={originX}
             y={originY}
@@ -168,7 +179,32 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
             strokeWidth={wallPx}
           />
 
-          {/* L-Shape extension footprint */}
+          {/* Stud spacing markers for self-build */}
+          {showStudGrid && (
+            <g>
+              {Array.from({ length: Math.floor(W / studSpacingM) + 1 }).map((_, idx) => {
+                const sx = originX + idx * studSpacingM * scale;
+                if (sx > originX + wPx) return null;
+                return (
+                  <g key={`sx-${idx}`}>
+                    <rect x={sx - 2} y={originY - wallPx / 2} width={4} height={wallPx} fill="#9A5B25" />
+                    <rect x={sx - 2} y={originY + dPx - wallPx / 2} width={4} height={wallPx} fill="#9A5B25" />
+                  </g>
+                );
+              })}
+              {Array.from({ length: Math.floor(D / studSpacingM) + 1 }).map((_, idx) => {
+                const sy = originY + idx * studSpacingM * scale;
+                if (sy > originY + dPx) return null;
+                return (
+                  <g key={`sy-${idx}`}>
+                    <rect x={originX - wallPx / 2} y={sy - 2} width={wallPx} height={4} fill="#9A5B25" />
+                    <rect x={originX + wPx - wallPx / 2} y={sy - 2} width={wallPx} height={4} fill="#9A5B25" />
+                  </g>
+                );
+              })}
+            </g>
+          )}
+
           {config.shape === 'L-shape' && (
             <g>
               <rect
@@ -191,7 +227,6 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
             </g>
           )}
 
-          {/* Mezzanine dashed boundary */}
           {config.shape === 'mezzanine' && (
             <g>
               <rect
@@ -215,7 +250,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
             </g>
           )}
 
-          {/* Interior partitions & room labels */}
+          {/* Interior Partitions */}
           {hasBedrooms ? (
             <g>
               <line
@@ -240,7 +275,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
                 textAnchor="middle"
                 className="fill-[#646870] text-[10px] font-mono"
               >
-                ~{livingSqm} m²
+                {livingSqm} m²
               </text>
 
               {Array.from({ length: nightSlots }).map((_, idx) => {
@@ -249,10 +284,10 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
                 const title = isBedroom
                   ? `CHAMBRE ${idx + 1}`
                   : `SALLE D'EAU ${idx - config.bedrooms + 1}`;
-                const roomSqm = Math.max(
-                  4,
-                  Math.round((totalSurface - livingSqm) / nightSlots)
-                );
+                const roomSqm = (
+                  (totalSurface - parseFloat(livingSqm)) /
+                  nightSlots
+                ).toFixed(1);
                 return (
                   <g key={idx}>
                     {idx > 0 && (
@@ -265,7 +300,6 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
                         strokeWidth="2.5"
                       />
                     )}
-                    {/* Door swing */}
                     <path
                       d={`M ${originX + livingW} ${ry + slotH * 0.35} A 18 18 0 0 1 ${
                         originX + livingW + 18
@@ -288,7 +322,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
                       textAnchor="middle"
                       className="fill-[#646870] text-[9.5px] font-mono"
                     >
-                      ~{roomSqm} m²
+                      {roomSqm} m²
                     </text>
                   </g>
                 );
@@ -310,78 +344,83 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
                 textAnchor="middle"
                 className="fill-[#646870] text-[10.5px] font-mono"
               >
-                {totalSurface} m²
+                {totalSurface.toFixed(1)} m²
               </text>
             </g>
           )}
 
           {/* Furniture layer */}
           {showFurniture && (
-            <g opacity="0.72">
-              {/* Kitchen counter top-left */}
+            <g opacity="0.75">
+              {/* Kitchen according to layout */}
               <rect
                 x={originX + 10}
                 y={originY + 10}
-                width={Math.min(110, livingW * 0.45)}
-                height={24}
+                width={Math.min(110, livingW * 0.5)}
+                height={22}
                 fill="#E2DDD2"
                 stroke="#857E70"
                 strokeWidth="1"
               />
-              {/* Sofa bottom-left */}
+              {config.kitchenLayout === 'L' && (
+                <rect
+                  x={originX + 10}
+                  y={originY + 32}
+                  width={22}
+                  height={44}
+                  fill="#E2DDD2"
+                  stroke="#857E70"
+                  strokeWidth="1"
+                />
+              )}
+              {config.kitchenLayout === 'ilot' && (
+                <rect
+                  x={originX + 24}
+                  y={originY + 46}
+                  width={68}
+                  height={24}
+                  fill="#DDD6C7"
+                  stroke="#857E70"
+                  strokeWidth="1"
+                />
+              )}
+
+              {/* Sofa */}
               <rect
-                x={originX + 16}
-                y={originY + dPx * 0.52}
-                width={64}
-                height={30}
-                rx="2"
-                fill="#DDD6C7"
-                stroke="#857E70"
-                strokeWidth="1"
-              />
-              {/* Dining table */}
-              <rect
-                x={originX + livingW * 0.55}
-                y={originY + 26}
-                width={44}
+                x={originX + 18}
+                y={originY + dPx * 0.54}
+                width={66}
                 height={28}
                 rx="2"
                 fill="#DDD6C7"
                 stroke="#857E70"
                 strokeWidth="1"
               />
+
               {/* Wood stove */}
               {config.equipment.woodStove && (
                 <circle
-                  cx={originX + 26}
-                  cy={originY + dPx - 24}
-                  r="10"
+                  cx={
+                    config.stovePosition === 'center'
+                      ? originX + wPx * 0.5
+                      : config.stovePosition === 'right'
+                      ? originX + livingW - 18
+                      : originX + 24
+                  }
+                  cy={originY + dPx * 0.35}
+                  r="9"
                   fill="#9A5B25"
-                  fillOpacity="0.25"
-                  stroke="#9A5B25"
-                  strokeWidth="1.4"
-                />
-              )}
-              {/* Sauna cabin */}
-              {config.equipment.sauna && (
-                <rect
-                  x={originX + livingW - 58}
-                  y={originY + dPx - 52}
-                  width={48}
-                  height={42}
-                  fill="#C49A6C"
                   fillOpacity="0.3"
                   stroke="#9A5B25"
-                  strokeWidth="1.2"
+                  strokeWidth="1.4"
                 />
               )}
             </g>
           )}
 
-          {/* Electrical & Plumbing schematic layer */}
+          {/* Electrical & Plumbing schematic */}
           {showNetworks && (
             <g>
-              {/* Electrical circuit */}
               <polyline
                 points={`${originX + 14},${originY + 14} ${originX + wPx - 14},${originY + 14} ${
                   originX + wPx - 14
@@ -391,7 +430,6 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
                 strokeWidth="1.6"
                 strokeDasharray="4 3"
               />
-              {/* Plumbing lines */}
               <polyline
                 points={`${originX + 45},${originY + 20} ${originX + wPx - 30},${originY + 20} ${
                   originX + wPx - 30
@@ -405,26 +443,90 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
             </g>
           )}
 
-          {/* Front Panoramic Windows & Entrance Door Markers */}
-          <rect
-            x={originX + wPx * 0.16}
-            y={originY + dPx - wallPx / 2}
-            width={wPx * 0.42}
-            height={wallPx}
-            fill="#88B4D4"
-          />
-          <rect
-            x={originX + wPx * 0.68}
-            y={originY + dPx - wallPx / 2}
-            width={28}
-            height={wallPx}
-            fill="#9A5B25"
-          />
+          {/* Exact user-defined openings on all 4 facades */}
+          {openings.map((op) => {
+            const isHoriz = op.facade === 'front' || op.facade === 'back';
+            const facadePx = isHoriz ? wPx : dPx;
+            const opPx = Math.min(facadePx - 18, op.widthM * scale);
+            const posAlong = (op.offsetPct / 100) * (facadePx - opPx - 12) + 6;
+            const fill = op.kind === 'door' ? '#9A5B25' : '#6EA4C8';
+            const label = `${Math.round(op.widthM * 100)}×${Math.round(op.heightM * 100)}`;
+
+            if (op.facade === 'front') {
+              return (
+                <g key={op.id}>
+                  <rect
+                    x={originX + posAlong}
+                    y={originY + dPx - wallPx / 2}
+                    width={opPx}
+                    height={wallPx}
+                    fill={fill}
+                  />
+                  {showDimensions && (
+                    <text
+                      x={originX + posAlong + opPx / 2}
+                      y={originY + dPx - 10}
+                      textAnchor="middle"
+                      className="fill-[#1C1E21] font-mono text-[8.5px]"
+                    >
+                      {label}
+                    </text>
+                  )}
+                </g>
+              );
+            }
+            if (op.facade === 'back') {
+              return (
+                <g key={op.id}>
+                  <rect
+                    x={originX + posAlong}
+                    y={originY - wallPx / 2}
+                    width={opPx}
+                    height={wallPx}
+                    fill={fill}
+                  />
+                  {showDimensions && (
+                    <text
+                      x={originX + posAlong + opPx / 2}
+                      y={originY + 14}
+                      textAnchor="middle"
+                      className="fill-[#1C1E21] font-mono text-[8.5px]"
+                    >
+                      {label}
+                    </text>
+                  )}
+                </g>
+              );
+            }
+            if (op.facade === 'left') {
+              return (
+                <g key={op.id}>
+                  <rect
+                    x={originX - wallPx / 2}
+                    y={originY + posAlong}
+                    width={wallPx}
+                    height={opPx}
+                    fill={fill}
+                  />
+                </g>
+              );
+            }
+            return (
+              <g key={op.id}>
+                <rect
+                  x={originX + wPx - wallPx / 2}
+                  y={originY + posAlong}
+                  width={wallPx}
+                  height={opPx}
+                  fill={fill}
+                />
+              </g>
+            );
+          })}
 
           {/* Dimension Cotations */}
           {showDimensions && (
             <g className="font-mono text-[11px]">
-              {/* Top width dimension */}
               <line
                 x1={originX}
                 y1={originY - 22}
@@ -455,10 +557,9 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
                 textAnchor="middle"
                 className="fill-[#1C1E21] font-medium"
               >
-                {W.toFixed(2)} m
+                {W.toFixed(2)} m ({Math.round(W * 100)} cm)
               </text>
 
-              {/* Left depth dimension */}
               <line
                 x1={originX - 24}
                 y1={originY}
@@ -494,7 +595,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
             </g>
           )}
 
-          {/* Legend & North Compass */}
+          {/* North Compass */}
           <g transform="translate(650, 56)">
             <circle cx="0" cy="0" r="18" fill="#FFFFFF" stroke="#D8D4CA" />
             <polygon points="0,-12 4,3 0,0 -4,3" fill="#9A5B25" />
@@ -503,28 +604,15 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
             </text>
           </g>
 
-          <g transform="translate(32, 434)" className="text-[10px]">
+          <g transform="translate(32, 436)" className="text-[10px]">
             <text x="0" y="0" className="fill-[#5A5E66] font-mono">
-              Échelle indicative 1:50 · Épaisseur murs {config.wallThickness} mm · Surface habitable {totalSurface} m²
+              Échelle 1:50 · Murs {config.wallThickness} mm · Entraxe {config.studSpacingMm ?? 600} mm · {openings.length} ouvertures
             </text>
           </g>
         </svg>
-
-        {showNetworks && (
-          <div className="mt-3 flex flex-wrap items-center gap-6 border-t border-[#ECEAE4] pt-3 text-xs text-[#4E525A]">
-            <span className="flex items-center gap-2">
-              <span className="inline-block h-2 w-5 bg-[#D97706]" />
-              Réseau électrique NF C 15-100 & tableau principal
-            </span>
-            <span className="flex items-center gap-2">
-              <span className="inline-block h-2 w-5 bg-[#0284C7]" />
-              Nourrices plomberie multicouche & évacuations
-            </span>
-          </div>
-        )}
       </div>
 
-      {/* Quick spatial KPIs */}
+      {/* Exact Engineering KPIs */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <div className="rounded-xl border border-[#E4E2DC] bg-white p-4">
           <div className="flex items-center gap-1.5 text-xs text-[#646870]">
@@ -532,28 +620,28 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({ config }) => {
             <span>Surface habitable</span>
           </div>
           <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#1C1E21]">
-            {totalSurface} m²
+            {totalSurface.toFixed(2)} m²
           </p>
         </div>
         <div className="rounded-xl border border-[#E4E2DC] bg-white p-4">
           <div className="flex items-center gap-1.5 text-xs text-[#646870]">
             <Compass className="h-3.5 w-3.5" />
-            <span>Emprise extérieure</span>
+            <span>Périmètre murs</span>
           </div>
           <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#1C1E21]">
-            {totalSurface + terraceSurface} m²
+            {perimeter.toFixed(2)} m
           </p>
         </div>
         <div className="rounded-xl border border-[#E4E2DC] bg-white p-4">
-          <p className="text-xs text-[#646870]">Hauteur sous plafond</p>
+          <p className="text-xs text-[#646870]">Volume intérieur</p>
           <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#1C1E21]">
-            {config.wallHeightM.toFixed(2)} m
+            {volumeM3.toFixed(1)} m³
           </p>
         </div>
         <div className="rounded-xl border border-[#E4E2DC] bg-white p-4">
-          <p className="text-xs text-[#646870]">Section des murs</p>
+          <p className="text-xs text-[#646870]">Entraxe ossature</p>
           <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#1C1E21]">
-            {config.wallThickness} mm
+            {config.studSpacingMm ?? 600} mm
           </p>
         </div>
       </div>

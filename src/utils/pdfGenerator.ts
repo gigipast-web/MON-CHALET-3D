@@ -1,14 +1,33 @@
 import { jsPDF } from 'jspdf';
 import {
+  ARCHITECTURAL_STYLES,
   GLAZING_OPTIONS,
   INSULATION_OPTIONS,
   ROOF_MATERIALS,
   ROOF_TYPES,
   WOOD_COLORS,
   WOOD_ESSENCES,
+  calculateStructuralBOM,
   formatEUR,
+  getEffectiveArchitecturalStyle,
+  getEffectiveOpenings,
+  getEffectiveRoofOverhangM,
+  getEffectiveRoofPitchDeg,
 } from '../data/chaletData';
-import { ChaletConfig, QuoteBreakdown } from '../types/chalet';
+import { ChaletConfig, FacadeSide, OpeningKind, QuoteBreakdown } from '../types/chalet';
+
+const FACADE_FR: Record<FacadeSide, string> = {
+  front: 'Avant',
+  back: 'Arrière',
+  left: 'Gauche',
+  right: 'Droite',
+};
+
+const KIND_FR: Record<OpeningKind, string> = {
+  window: 'Fenêtre',
+  bay: 'Baie vitrée',
+  door: 'Porte',
+};
 
 export function generateQuotePdf(
   config: ChaletConfig,
@@ -16,7 +35,10 @@ export function generateQuotePdf(
   reference = 'MC3D-DEVIS-2026'
 ): void {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-  const surface = Math.round(config.widthM * config.depthM);
+  const surface = (config.widthM * config.depthM).toFixed(2);
+  const pitchDeg = getEffectiveRoofPitchDeg(config);
+  const overhangCm = Math.round(getEffectiveRoofOverhangM(config) * 100);
+  const openings = getEffectiveOpenings(config);
 
   // Header band
   doc.setFillColor(28, 30, 33);
@@ -30,7 +52,7 @@ export function generateQuotePdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(214, 211, 203);
-  doc.text('Architecture Bois Sur-Mesure · Atelier & Construction', 16, 22);
+  doc.text('Architecture Bois Sur-Mesure · Conception & Auto-construction', 16, 22);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
@@ -45,15 +67,18 @@ export function generateQuotePdf(
   // Project summary box
   doc.setFillColor(247, 246, 242);
   doc.setDrawColor(228, 226, 220);
-  doc.roundedRect(16, 40, 178, 34, 2, 2, 'FD');
+  doc.roundedRect(16, 40, 178, 36, 2, 2, 'FD');
 
   doc.setTextColor(28, 30, 33);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
-  doc.text(`Projet : ${config.projectName || 'Mon Chalet Sur-Mesure'}`, 22, 49);
+  const archLabel =
+    ARCHITECTURAL_STYLES.find((s) => s.id === getEffectiveArchitecturalStyle(config))?.label ??
+    'Ossature Alpine';
+  doc.text(`Projet : ${config.projectName || 'Mon Chalet Sur-Mesure'} · ${archLabel}`, 22, 48);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
+  doc.setFontSize(9);
   doc.setTextColor(75, 80, 86);
   const woodLabel = WOOD_ESSENCES.find((w) => w.id === config.woodType)?.label ?? config.woodType;
   const colorLabel = WOOD_COLORS.find((c) => c.id === config.woodColor)?.label ?? config.woodColor;
@@ -62,19 +87,19 @@ export function generateQuotePdf(
     ROOF_MATERIALS.find((r) => r.id === config.roofMaterial)?.label ?? config.roofMaterial;
 
   doc.text(
-    `Surface plancher : ${surface} m² (${config.widthM.toFixed(1)} m × ${config.depthM.toFixed(1)} m) · Hauteur : ${config.wallHeightM.toFixed(1)} m`,
+    `Surface : ${surface} m² (${config.widthM.toFixed(2)} m × ${config.depthM.toFixed(2)} m) · Sablière : ${config.wallHeightM.toFixed(2)} m · Entraxe : ${config.studSpacingMm ?? 600} mm`,
     22,
-    56
+    55
   );
   doc.text(
-    `Distribution : ${config.bedrooms} chambre(s), ${config.bathrooms} salle(s) d’eau · Forme : ${config.shape}`,
+    `Distribution : ${config.bedrooms} chambre(s), ${config.bathrooms} salle(s) d’eau · ${openings.length} ouvertures · Forme : ${config.shape}`,
     22,
-    62
+    61
   );
   doc.text(
-    `Spécifications : ${woodLabel} (${colorLabel}) · ${roofLabel} / ${roofMatLabel}`,
+    `Enveloppe : ${woodLabel} (${colorLabel}) · ${roofLabel} (${pitchDeg}°, débord ${overhangCm} cm) / ${roofMatLabel}`,
     22,
-    68
+    67
   );
 
   // Table header
@@ -109,7 +134,7 @@ export function generateQuotePdf(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(105, 110, 118);
-    doc.text(item.detail.slice(0, 50), 95, y);
+    doc.text(item.detail.slice(0, 52), 95, y);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
@@ -169,7 +194,7 @@ export function generateQuotePdf(
     y
   );
   doc.text(
-    `• Délai de fabrication et montage estimé : ${quote.estimatedWeeks} semaines à compter de la validation des plans.`,
+    `• Délai de fabrication et livraison estimé : ${quote.estimatedWeeks} semaines à compter de la validation des plans.`,
     16,
     y + 5.5
   );
@@ -193,9 +218,14 @@ export function generateQuotePdf(
 
 export function generatePlanPdf(config: ChaletConfig): void {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-  const surface = Math.round(config.widthM * config.depthM);
+  const surface = (config.widthM * config.depthM).toFixed(2);
+  const openings = getEffectiveOpenings(config);
+  const bomItems = calculateStructuralBOM(config);
+  const pitchDeg = getEffectiveRoofPitchDeg(config);
+  const overhangCm = Math.round(getEffectiveRoofOverhangM(config) * 100);
+  const livingRatio = (config.livingRatioPct ?? 58) / 100;
 
-  // Blueprint frame
+  // PAGE 1: Blueprint frame
   doc.setDrawColor(28, 30, 33);
   doc.setLineWidth(0.6);
   doc.rect(10, 10, 277, 190);
@@ -204,41 +234,53 @@ export function generatePlanPdf(config: ChaletConfig): void {
 
   // Title block bottom-right
   doc.setFillColor(247, 246, 242);
-  doc.rect(194, 157, 90, 40, 'FD');
+  doc.rect(188, 152, 96, 45, 'FD');
   doc.setTextColor(28, 30, 33);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
-  doc.text('MON CHALET 3D', 199, 166);
+  doc.text('MON CHALET 3D', 193, 160);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.text(`Projet : ${config.projectName}`, 199, 173);
+  doc.setFontSize(8.5);
+  const archLabel =
+    ARCHITECTURAL_STYLES.find((s) => s.id === getEffectiveArchitecturalStyle(config))?.label ??
+    'Ossature Alpine';
+  doc.text(`Projet : ${config.projectName} · ${archLabel}`, 193, 167);
   doc.text(
-    `Dimensions : ${config.widthM.toFixed(1)} m × ${config.depthM.toFixed(1)} m (${surface} m²)`,
-    199,
+    `Cotes : ${config.widthM.toFixed(2)} m × ${config.depthM.toFixed(2)} m (${surface} m²)`,
+    193,
+    173
+  );
+  doc.text(
+    `Murs : ${config.wallThickness} mm · Entraxe : ${config.studSpacingMm ?? 600} mm`,
+    193,
     179
   );
   doc.text(
-    `Murs : ${config.wallThickness} mm · Chambres : ${config.bedrooms} · SDB : ${config.bathrooms}`,
-    199,
+    `Toiture : Pente ${pitchDeg}° · Débord ${overhangCm} cm`,
+    193,
     185
   );
-  doc.text(`Échelle indicative 1:50 · Date : ${new Date().toLocaleDateString('fr-FR')}`, 199, 191);
+  doc.text(
+    `Échelle 1:50 · Date : ${new Date().toLocaleDateString('fr-FR')}`,
+    193,
+    191
+  );
 
   // Draw scaled floor plan centered in main canvas area
-  const maxDrawW = 165;
-  const maxDrawH = 130;
+  const maxDrawW = 160;
+  const maxDrawH = 128;
   const totalDepth = config.depthM + (config.hasTerrace ? config.terraceDepth : 0);
   const scale = Math.min(maxDrawW / config.widthM, maxDrawH / totalDepth);
 
   const wPx = config.widthM * scale;
   const dPx = config.depthM * scale;
   const startX = 28 + (maxDrawW - wPx) / 2;
-  const startY = 26;
+  const startY = 28;
 
   // Header label
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text('PLAN DE DISTRIBUTION INTÉRIEURE & TERRASSE', 20, 22);
+  doc.text('PLAN D’EXÉCUTION — DISTRIBUTION INTÉRIEURE & OUVERTURES', 20, 22);
 
   // Chalet outer footprint
   doc.setFillColor(250, 248, 244);
@@ -250,12 +292,12 @@ export function generatePlanPdf(config: ChaletConfig): void {
   doc.setLineWidth(0.35);
   const hasBedrooms = config.bedrooms > 0;
   if (hasBedrooms) {
-    const splitX = startX + wPx * 0.58;
+    const splitX = startX + wPx * livingRatio;
     doc.line(splitX, startY, splitX, startY + dPx);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
-    doc.text('SÉJOUR / CUISINE', startX + (wPx * 0.58) / 2, startY + dPx / 2, {
+    doc.text('SÉJOUR / CUISINE', startX + (wPx * livingRatio) / 2, startY + dPx / 2, {
       align: 'center',
     });
 
@@ -266,7 +308,9 @@ export function generatePlanPdf(config: ChaletConfig): void {
       if (i > 0) doc.line(splitX, ry, startX + wPx, ry);
       const label = i < config.bedrooms ? `CHAMBRE ${i + 1}` : `SALLE D'EAU ${i - config.bedrooms + 1}`;
       doc.setFontSize(8.5);
-      doc.text(label, splitX + (wPx * 0.42) / 2, ry + slotH / 2 + 1, { align: 'center' });
+      doc.text(label, splitX + (wPx * (1 - livingRatio)) / 2, ry + slotH / 2 + 1, {
+        align: 'center',
+      });
     }
   } else {
     doc.setFont('helvetica', 'bold');
@@ -275,6 +319,29 @@ export function generatePlanPdf(config: ChaletConfig): void {
       align: 'center',
     });
   }
+
+  // Exact openings on all 4 facades
+  openings.forEach((op) => {
+    const isHoriz = op.facade === 'front' || op.facade === 'back';
+    const facadePx = isHoriz ? wPx : dPx;
+    const opPx = Math.min(facadePx - 4, op.widthM * scale);
+    const posAlong = (op.offsetPct / 100) * (facadePx - opPx - 2) + 1;
+    if (op.kind === 'door') {
+      doc.setFillColor(154, 91, 37);
+    } else {
+      doc.setFillColor(110, 164, 200);
+    }
+
+    if (op.facade === 'front') {
+      doc.rect(startX + posAlong, startY + dPx - 1.2, opPx, 2.4, 'F');
+    } else if (op.facade === 'back') {
+      doc.rect(startX + posAlong, startY - 1.2, opPx, 2.4, 'F');
+    } else if (op.facade === 'left') {
+      doc.rect(startX - 1.2, startY + posAlong, 2.4, opPx, 'F');
+    } else {
+      doc.rect(startX + wPx - 1.2, startY + posAlong, 2.4, opPx, 'F');
+    }
+  });
 
   // Terrace
   if (config.hasTerrace) {
@@ -286,7 +353,7 @@ export function generatePlanPdf(config: ChaletConfig): void {
     doc.setFontSize(8.5);
     doc.setTextColor(154, 91, 37);
     doc.text(
-      `TERRASSE BOIS (${(config.widthM * config.terraceDepth).toFixed(0)} m²)`,
+      `TERRASSE BOIS (${(config.widthM * config.terraceDepth).toFixed(1)} m²)`,
       startX + wPx / 2,
       startY + dPx + tPx / 2 + 1,
       { align: 'center' }
@@ -304,6 +371,86 @@ export function generatePlanPdf(config: ChaletConfig): void {
   doc.line(startX - 7, startY, startX - 7, startY + dPx);
   doc.text(`${config.depthM.toFixed(2)} m`, startX - 10, startY + dPx / 2, {
     align: 'right',
+  });
+
+  // PAGE 2: Structural BOM & Openings Schedule
+  doc.addPage('a4', 'landscape');
+  doc.setDrawColor(28, 30, 33);
+  doc.setLineWidth(0.6);
+  doc.rect(10, 10, 277, 190);
+
+  doc.setTextColor(28, 30, 33);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text(
+    `NOMENCLATURE TECHNIQUE & DÉBIT BOIS (AUTO-CONSTRUCTION) — ${config.projectName}`,
+    16,
+    20
+  );
+
+  // Left table: BOM
+  let by = 28;
+  doc.setFillColor(28, 30, 33);
+  doc.rect(16, by, 174, 7, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(8);
+  doc.text('LOT', 19, by + 4.8);
+  doc.text('DÉSIGNATION', 48, by + 4.8);
+  doc.text('SECTION / FORMAT', 124, by + 4.8);
+  doc.text('QUANTITÉ', 187, by + 4.8, { align: 'right' });
+
+  by += 10;
+  bomItems.forEach((item, idx) => {
+    if (idx % 2 === 1) {
+      doc.setFillColor(248, 247, 243);
+      doc.rect(16, by - 4, 174, 8, 'F');
+    }
+    doc.setTextColor(154, 91, 37);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.text(item.lot, 19, by);
+
+    doc.setTextColor(28, 30, 33);
+    doc.setFont('helvetica', 'normal');
+    doc.text(item.designation.slice(0, 44), 48, by);
+
+    doc.setTextColor(90, 94, 102);
+    doc.text(item.dimensions.slice(0, 28), 124, by);
+
+    doc.setTextColor(28, 30, 33);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`${item.quantity} ${item.unit}`, 187, by, { align: 'right' });
+    by += 8.5;
+  });
+
+  // Right table: Exact Openings
+  let oy = 28;
+  doc.setFillColor(28, 30, 33);
+  doc.rect(196, oy, 85, 7, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.text('OUVERTURES', 199, oy + 4.8);
+  doc.text('COTES (CM)', 278, oy + 4.8, { align: 'right' });
+
+  oy += 10;
+  openings.slice(0, 16).forEach((op, idx) => {
+    if (idx % 2 === 1) {
+      doc.setFillColor(248, 247, 243);
+      doc.rect(196, oy - 4, 85, 8, 'F');
+    }
+    doc.setTextColor(28, 30, 33);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.text(`${KIND_FR[op.kind]} · ${FACADE_FR[op.facade]} (${op.offsetPct}%)`, 199, oy);
+    doc.setFont('helvetica', 'bold');
+    doc.text(
+      `${Math.round(op.widthM * 100)}×${Math.round(op.heightM * 100)} (all. ${Math.round(op.sillM * 100)})`,
+      278,
+      oy,
+      { align: 'right' }
+    );
+    oy += 8.5;
   });
 
   const safeSlug = (config.projectName || 'mon_chalet').toLowerCase().replace(/[^a-z0-9]+/g, '_');

@@ -1,0 +1,299 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED PRIMITIVES ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function hasUserProfile(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'country', 'city', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('country' in data) || (data.country is string && data.country.size() <= 80))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 100))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChaletEquipment(eq) {
+      return eq is map
+        && eq.keys().hasAll(['woodStove', 'solarPanels', 'heatPump', 'sauna', 'domotique'])
+        && eq.keys().hasOnly(['woodStove', 'solarPanels', 'heatPump', 'sauna', 'domotique'])
+        && eq.woodStove is bool
+        && eq.solarPanels is bool
+        && eq.heatPump is bool
+        && eq.sauna is bool
+        && eq.domotique is bool;
+    }
+
+    function isValidChaletOpenings(openings) {
+      return openings is list
+        && openings.size() <= 24
+        && (openings.size() == 0 || (
+          openings[0] is map
+          && openings[0].keys().hasAll(['id', 'facade', 'kind', 'widthM', 'heightM', 'sillM', 'offsetPct'])
+          && openings[0].keys().hasOnly(['id', 'facade', 'kind', 'widthM', 'heightM', 'sillM', 'offsetPct'])
+          && openings[0].id is string && openings[0].id.size() >= 1 && openings[0].id.size() <= 64
+          && openings[0].facade in ['front', 'back', 'left', 'right']
+          && openings[0].kind in ['window', 'bay', 'door']
+          && openings[0].widthM is number
+          && openings[0].heightM is number
+          && openings[0].sillM is number
+          && openings[0].offsetPct is number
+        ));
+    }
+
+    function isValidChaletConfig(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll([
+          'modelId', 'projectName', 'architecturalStyle', 'stiltHeightM',
+          'surface', 'widthM', 'depthM', 'wallHeightM', 'roofPitchDeg',
+          'roofOverhangM', 'studSpacingMm', 'livingRatioPct', 'kitchenLayout',
+          'stovePosition', 'openings', 'bedrooms', 'bathrooms', 'shape',
+          'roofType', 'roofMaterial', 'woodType', 'woodColor', 'wallThickness',
+          'insulation', 'glazing', 'windowStyle', 'doorStyle', 'hasTerrace',
+          'terraceDepth', 'hasBalcony', 'interiorStyle', 'deliveryMode', 'equipment'
+        ])
+        && cfg.keys().hasOnly([
+          'modelId', 'projectName', 'architecturalStyle', 'stiltHeightM',
+          'surface', 'widthM', 'depthM', 'wallHeightM', 'roofPitchDeg',
+          'roofOverhangM', 'studSpacingMm', 'livingRatioPct', 'kitchenLayout',
+          'stovePosition', 'openings', 'bedrooms', 'bathrooms', 'shape',
+          'roofType', 'roofMaterial', 'woodType', 'woodColor', 'wallThickness',
+          'insulation', 'glazing', 'windowStyle', 'doorStyle', 'hasTerrace',
+          'terraceDepth', 'hasBalcony', 'interiorStyle', 'deliveryMode', 'equipment'
+        ])
+        && cfg.modelId is string && cfg.modelId.size() >= 1 && cfg.modelId.size() <= 64
+        && cfg.projectName is string && cfg.projectName.size() >= 1 && cfg.projectName.size() <= 120
+        && cfg.architecturalStyle in ['alpin-ossature', 'rondins', 'louisiane', 'africain', 'nordique-scand', 'japonais-machiya']
+        && cfg.stiltHeightM is number && cfg.stiltHeightM >= 0 && cfg.stiltHeightM <= 4
+        && cfg.surface is number && cfg.surface >= 10 && cfg.surface <= 1000
+        && cfg.widthM is number && cfg.widthM >= 2 && cfg.widthM <= 40
+        && cfg.depthM is number && cfg.depthM >= 2 && cfg.depthM <= 40
+        && cfg.wallHeightM is number && cfg.wallHeightM >= 2 && cfg.wallHeightM <= 10
+        && cfg.roofPitchDeg is number && cfg.roofPitchDeg >= 0 && cfg.roofPitchDeg <= 75
+        && cfg.roofOverhangM is number && cfg.roofOverhangM >= 0 && cfg.roofOverhangM <= 3
+        && cfg.studSpacingMm in [400, 600]
+        && cfg.livingRatioPct is number && cfg.livingRatioPct >= 20 && cfg.livingRatioPct <= 90
+        && cfg.kitchenLayout in ['lineaire', 'L', 'ilot']
+        && cfg.stovePosition in ['left', 'center', 'right']
+        && isValidChaletOpenings(cfg.openings)
+        && cfg.bedrooms is number && cfg.bedrooms >= 0 && cfg.bedrooms <= 12
+        && cfg.bathrooms is number && cfg.bathrooms >= 0 && cfg.bathrooms <= 8
+        && cfg.shape in ['rectangle', 'L-shape', 'mezzanine', 'A-frame']
+        && cfg.roofType in ['gable', 'mono', 'flat', 'alpine-steep']
+        && cfg.roofMaterial in ['zinc', 'slate', 'wood-shingle', 'thatch']
+        && cfg.woodType in ['epicea', 'meleze', 'douglas', 'shou-sugi-ban']
+        && cfg.woodColor in ['natural', 'honey', 'charcoal', 'ash-grey', 'walnut']
+        && cfg.wallThickness in [140, 200, 280]
+        && cfg.insulation in ['laine-bois', 'chanvre', 'polyurethane-hp']
+        && cfg.glazing in ['double-alu', 'triple-bois-alu', 'panoramique-minimal']
+        && cfg.windowStyle in ['classic', 'panoramic', 'atelier']
+        && cfg.doorStyle in ['oak-solid', 'glazed-modern', 'double-alpine']
+        && cfg.hasTerrace is bool
+        && cfg.terraceDepth is number && cfg.terraceDepth >= 0 && cfg.terraceDepth <= 10
+        && cfg.hasBalcony is bool
+        && cfg.interiorStyle in ['nordic-light', 'alpine-warm', 'contemporary-dark']
+        && cfg.deliveryMode in ['kit', 'montage', 'cle-en-main']
+        && isValidChaletEquipment(cfg.equipment);
+    }
+
+    function isValidChaletSteps(steps) {
+      return steps is list
+        && steps.size() >= 1
+        && steps.size() <= 13
+        && steps[0] is map
+        && steps[0].keys().hasAll([
+          'number', 'title', 'subtitle', 'durationWeeks', 'status', 'targetDate', 'responsible', 'checklist', 'notes'
+        ])
+        && steps[0].keys().hasOnly([
+          'number', 'title', 'subtitle', 'durationWeeks', 'status', 'completedDate', 'targetDate', 'responsible', 'checklist', 'notes'
+        ])
+        && steps[0].number is int && steps[0].number >= 1 && steps[0].number <= 13
+        && steps[0].title is string && steps[0].title.size() >= 1 && steps[0].title.size() <= 120
+        && steps[0].subtitle is string && steps[0].subtitle.size() <= 240
+        && steps[0].durationWeeks is number
+        && steps[0].status in ['completed', 'in-progress', 'upcoming']
+        && (!('completedDate' in steps[0]) || (steps[0].completedDate is string && steps[0].completedDate.size() <= 40))
+        && steps[0].targetDate is string && steps[0].targetDate.size() <= 40
+        && steps[0].responsible is string && steps[0].responsible.size() <= 120
+        && steps[0].checklist is list && steps[0].checklist.size() <= 12
+        && steps[0].notes is string && steps[0].notes.size() <= 500;
+    }
+
+    function isValidChaletProject(data, userId, projectId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'reference', 'updatedAtLabel', 'quoteTTC',
+          'currentStep', 'config', 'steps', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'reference', 'updatedAtLabel', 'quoteTTC',
+          'currentStep', 'config', 'steps', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == projectId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.reference is string && data.reference.size() >= 1 && data.reference.size() <= 64
+        && data.updatedAtLabel is string && data.updatedAtLabel.size() >= 1 && data.updatedAtLabel.size() <= 40
+        && data.quoteTTC is number && data.quoteTTC >= 0 && data.quoteTTC <= 10000000
+        && data.currentStep is int && data.currentStep >= 1 && data.currentStep <= 13
+        && isValidChaletConfig(data.config)
+        && isValidChaletSteps(data.steps)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConstructorMessage(data, userId, messageId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'sender', 'author', 'timestamp', 'content', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'sender', 'author', 'timestamp', 'content', 'attachmentLabel', 'createdAt'
+        ])
+        && data.id is string && data.id == messageId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.sender in ['client', 'constructeur']
+        && data.author is string && data.author.size() >= 1 && data.author.size() <= 120
+        && data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 60
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && (!('attachmentLabel' in data) || (data.attachmentLabel is string && data.attachmentLabel.size() >= 1 && data.attachmentLabel.size() <= 160))
+        && data.createdAt is timestamp;
+    }
+
+    // --- COLLECTION RULES ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'phone', 'country', 'city', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /projects/{projectId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(projectId)
+          && existing().ownerId == request.auth.uid
+          && hasUserProfile(userId);
+
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(projectId)
+          && isValidChaletProject(incoming(), userId, projectId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasUserProfile(userId);
+
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(projectId)
+          && isValidChaletProject(incoming(), userId, projectId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasUserProfile(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'updatedAtLabel', 'quoteTTC', 'config', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentStep', 'steps', 'updatedAtLabel', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(projectId)
+          && existing().ownerId == request.auth.uid
+          && hasUserProfile(userId);
+      }
+
+      match /messages/{messageId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(messageId)
+          && existing().ownerId == request.auth.uid
+          && hasUserProfile(userId);
+
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(messageId)
+          && isValidConstructorMessage(incoming(), userId, messageId)
+          && incoming().createdAt == request.time
+          && hasUserProfile(userId);
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(messageId)
+          && existing().ownerId == request.auth.uid
+          && hasUserProfile(userId);
+      }
+    }
+  }
+}
